@@ -412,7 +412,17 @@ async function generateAiCaption({ rawCaption = '', sourceUsername = '', page = 
       console.log(`[LLM Service] ⚡ Using pre-detected on-screen hook: "${hookHeadline}"`);
       headline = hookHeadline;
       hasDetectedOnScreenHook = true;
-    } else if (videoPath) {
+    } else if (cleanedSource && (/[\u0900-\u097F]/.test(cleanedSource) || cleanedSource.split(/\s+/).length >= 5)) {
+      // News reels (Aaj Tak, ABP, ANI, PTI, etc.) typically carry the verified Hindi/English headline right in the source caption lead
+      const leadLine = cleanedSource.split(/\r?\n/)[0].replace(/^Watch\s*\|\s*/i, '').trim();
+      if (leadLine.length >= 16 && leadLine.length <= 145) {
+        headline = leadLine;
+        hasDetectedOnScreenHook = true;
+        console.log(`[LLM Service] 📰 Extracted clean editorial news headline from source context: "${headline}"`);
+      }
+    }
+
+    if (!hasDetectedOnScreenHook && videoPath) {
       try {
         const { detectOnScreenHeadline } = require('./videoVisionService');
         const visionResult = await detectOnScreenHeadline(videoPath);

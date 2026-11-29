@@ -368,6 +368,7 @@ class JobWorkerPool {
           clubbing: 'Clubbing Cult Neon Green',
           movies: 'Cinematic Movie',
           video_essay: 'Editorial Video-Essay',
+          news_broadcast: 'Dainik News Broadcast',
           gta6: 'GTA 6 Vice City',
           minimal: 'Minimalist Clean'
         };
@@ -413,6 +414,7 @@ class JobWorkerPool {
               pageName: page.name,
               theme: pageTheme,
               hookHeadline,
+              sourceUsername: sourceUploader,
               template: savedTemplate
             });
             if (framed) {

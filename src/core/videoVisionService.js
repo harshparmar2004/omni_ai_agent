@@ -235,7 +235,7 @@ function isCompetitorAccountName(text) {
   if (!text || typeof text !== 'string') return false;
   const clean = text.replace(/[@#]/g, '').trim().toLowerCase();
   const noSpaces = clean.replace(/[\s_.-]+/g, '');
-  if (/^(theaifocus|aifocus|evolvingai|evolving|cultinformation|gta6updates|movieseries365|clubbingcult|nvidianewsroom)$/i.test(noSpaces)) return true;
+  if (/^(theaifocus|aifocus|evolvingai|evolving|cultinformation|gta6updates|movieseries365|clubbingcult|nvidianewsroom|aajtak|sahityaaajtak|abpnews|abpnewstv|abplive|zeenews|ndtv|news18|news18india|republicworld|indiatoday|dainikbhaskar)$/i.test(noSpaces)) return true;
   if (/^[a-z0-9_.-]{3,24}$/i.test(clean) && !/\s/.test(clean)) {
     // Single-word handle-like tokens (e.g. "theaifocus", "newsroom")
     if (/\b(focus|news|media|daily|updates?|tech|ai|studios?|hub|insider|channel|tv|official|tube|page|pulse|feed|bytes|wire)\b/i.test(clean)) return true;
@@ -387,11 +387,38 @@ async function localOcrHeadlineDetection(framePath, options = {}) {
     const blocks = extractHeadlineBlocksFromOcr(rawOcrText);
     if (!blocks || blocks.length === 0) return null;
 
+    // Reject garbled OCR hallucinations (e.g. English Tesseract misreading Hindi Devanagari curves as "Reet Wi re 7 4 lh tu ax Mili Si AS 5")
+    const validShortEnglish = new Set(['a','i','in','on','to','of','as','at','by','is','it','be','we','he','or','an','no','so','up','my','do','go','ai','us','uk','tv','pm','cm','dr','mr','vs','if','me','my','ok','oh']);
+    const isGarbledOcrText = (txt) => {
+      if (!txt || /[\u0900-\u097F]/.test(txt)) return false; // Genuine Devanagari is valid
+      const toks = txt.split(/\s+/).filter(Boolean);
+      if (toks.length < 4) return false;
+      let shortCount = 0;
+      let nonsenseShortCount = 0;
+      let totalLen = 0;
+      for (const tok of toks) {
+        const cleanTok = tok.replace(/[^a-zA-Z0-9]/g, '');
+        totalLen += cleanTok.length;
+        if (cleanTok.length <= 2) {
+          shortCount++;
+          if (!validShortEnglish.has(cleanTok.toLowerCase()) && !/^\d{1,2}$/.test(cleanTok)) {
+            nonsenseShortCount++;
+          }
+        }
+      }
+      const shortRatio = shortCount / toks.length;
+      const avgLen = totalLen / toks.length;
+      if (nonsenseShortCount >= 3) return true;
+      if (toks.length >= 5 && (shortRatio >= 0.45 || avgLen < 3.1)) return true;
+      return false;
+    };
+
     // Score all candidate blocks to prioritize genuine editorial headlines over short brand names
     const scoredBlocks = blocks.map(b => {
       const cleanB = b.replace(/[\*<>]+/g, '').trim();
       const wc = cleanB.split(/\s+/).length;
       if (isTabularOrSpecDebris(cleanB)) return { text: cleanB, score: -100 };
+      if (isGarbledOcrText(cleanB)) return { text: cleanB, score: -100 };
       if (/^[\d\s.,\-+]+$/.test(cleanB) || /^(?:all\s+)?\d+\s+comments?$/i.test(cleanB)) return { text: cleanB, score: -100 };
       if (isCompetitorAccountName(cleanB)) return { text: cleanB, score: -100 };
       if (wc < 3 && cleanB.length < 15) return { text: cleanB, score: -50 };

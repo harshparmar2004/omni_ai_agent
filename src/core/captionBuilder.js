@@ -17,42 +17,77 @@ const CTA_PATTERNS = [
   /follow\s+@?[a-zA-Z0-9_.-]+\s+for\s+more[^\n.]*/gi,
   /follow\s+us\s+for\s+more[^\n.]*/gi,
   /check\s+out\s+for\s+more[^\n.]*/gi,
-  /(?:view\s+)?all\s+\d+\s+comments[^\n.]*/gi,
-  /\b\d+\s+comments?\b/gi,
+  /(?:view\s+)?all\s+[\d,.]+\s+comments[^\n.]*/gi,
+  /\b[\d,.]+\s+comments?\b/gi,
   /(?:view|see)\s+translation/gi
 ];
 
+function decodeHtmlEntities(str) {
+  if (!str) return '';
+  return str
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&#0*39;/g, "'")
+    .replace(/&#0*34;/g, '"')
+    .replace(/&#0*64;/g, '@')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : '';
+    })
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&;s/g, "'s")
+    .replace(/&;/g, "'");
+}
+
 function cleanRawCaption(rawCaption, competitorHandles = []) {
   if (!rawCaption) return '';
-  let text = rawCaption
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&;s/g, "'s")
-    .replace(/&;/g, "'")
-    .replace(/&nbsp;/g, ' ');
+  let text = decodeHtmlEntities(rawCaption);
 
-  // 1. Strip third-party credit / source / repost lines
+  // 1. Strip third-party credit / source / repost lines & Instagram UI tails
   for (const pattern of CTA_PATTERNS) {
     text = text.replace(pattern, '');
   }
 
+  // 1B. Strip parenthetical SEO keyword/competitor dumps e.g. "( Nawazuddin Siddiqui, Sahitya Aaj Tak 2026, Viral Reel, ... )"
+  text = text.replace(/\([^()]{15,}\)/g, (block) => {
+    const commaCount = (block.match(/,/g) || []).length;
+    if (commaCount >= 2 || /(?:aaj\s*tak|abp\s*news|zee\s*news|news\s*18|ndtv|republic|viral\s*reel|trending)/i.test(block)) {
+      return '';
+    }
+    return block;
+  });
+
   // 2. Remove competitor @handles mentioned in competitorHandles list & any external @mentions
   text = text.replace(/@[a-zA-Z0-9_.-]+/g, (match) => {
     const lower = match.toLowerCase();
-    if (lower === '@gta6_updates_007' || lower === '@movie_series_365' || lower === '@clubbingcult' || lower === '@cult_information' || lower === '@cherry_official') return match;
+    if (
+      lower === '@gta6_updates_007' ||
+      lower === '@movie_series_365' ||
+      lower === '@clubbingcult' ||
+      lower === '@cult_information' ||
+      lower === '@cherry_official' ||
+      lower === '@dainik_news24'
+    ) return match;
     return '';
   });
 
-  // 3. Normalise multiple empty newlines & clean dangling punctuation
-  text = text.replace(/^(?:view\s+)?(?:all\s+)?\d+\s+comments?$/gim, '');
+  // 2B. Strip explicit competitor handle names if passed
+  for (const comp of competitorHandles) {
+    if (comp && typeof comp === 'string' && comp.trim().length >= 3) {
+      const escaped = comp.trim().replace(/^@+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      text = text.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '');
+    }
+  }
+
+  // 3. Normalise multiple empty newlines & clean dangling punctuation / pipes
+  text = text.replace(/^(?:view\s+)?(?:all\s+)?[\d,.]+\s+comments?$/gim, '');
   text = text.replace(/^(?:view|see)\s+translation$/gim, '');
   text = text.replace(/([!?:;])\s*\./g, '$1');
   text = text.replace(/\s+([.,;:])/g, '$1');
-  text = text.replace(/^\s*[.,;:–-]+\s*$/gm, '');
+  text = text.replace(/^\s*[.,;:–|-]+\s*$/gm, '');
   text = text.replace(/\n{3,}/g, '\n\n').trim();
 
   return text;
@@ -60,13 +95,24 @@ function cleanRawCaption(rawCaption, competitorHandles = []) {
 
 function extractHashtags(text) {
   if (!text) return [];
-  const matches = text.match(/#[a-zA-Z0-9_]+/g);
-  return matches ? matches.map(t => t.trim()) : [];
+  const decoded = decodeHtmlEntities(text);
+  const matches = decoded.match(/#[a-zA-Z0-9_]+/g);
+  if (!matches) return [];
+  // Filter out competitor news channel hashtags
+  const competitorTagRegex = /^#(?:aajtak|sahityaaajtak|atreel|abpnews|abplive|zeenews|news18|ndtv|republic|indiatoday|dainikbhaskar)/i;
+  return matches.map(t => t.trim()).filter(t => !competitorTagRegex.test(t));
 }
 
 function stripHashtagsFromText(text) {
   if (!text) return '';
-  return text.replace(/#[a-zA-Z0-9_]+/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  return text
+    .replace(/#[a-zA-Z0-9_]+/g, '')
+    .replace(/(?:\s*\|\s*){2,}/g, ' ')
+    .replace(/\s*\|\s*$/gm, '')
+    .replace(/^\s*\|\s*/gm, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 const ENGAGEMENT_PROMPTS = [

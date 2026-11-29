@@ -1910,9 +1910,10 @@ function parseHeadlineTokens(rawHeadline) {
     .replace(/\s+/g, ' ')
     .replace(/\*\*\s+([.,;:!?])/g, '**$1')
     .replace(/\s+([.,;:!?])/g, '$1')
-    .replace(/^["'“”\s]+/, '')
-    .replace(/["'“”\s]+$/, '')
     .trim();
+  if (/^["'“].*["'”]$/.test(clean) && !/["'”]\s*[:\-–—]/.test(clean)) {
+    clean = clean.replace(/^["'“]+|["'”]+$/g, '').trim();
+  }
 
   // Normalize touching markdown boundaries:
   // 1. Quad asterisks or more: `****` -> `** **` (e.g. `**56m****52s**` -> `**56m** **52s**`)
@@ -2279,8 +2280,36 @@ async function detectActiveVideoBounds(videoOrImagePath) {
     // If primary video spans >= 85% of total height, it's a full-frame video
     const isLetterboxed = primary.height < (img.height * 0.85);
 
+    // Also scan horizontal columns inside the primary vertical band to detect left/right black borders
+    const sampleYStart = primary.startY + Math.floor(primary.height * 0.15);
+    const sampleYEnd = primary.endY - Math.floor(primary.height * 0.15);
+    const sampleH = Math.max(4, sampleYEnd - sampleYStart);
+    const colBrightness = [];
+    for (let x = 0; x < img.width; x++) {
+      let sum = 0;
+      let count = 0;
+      for (let y = sampleYStart; y < sampleYEnd; y += 6) {
+        const p = ctx.getImageData(x, y, 1, 1).data;
+        sum += (p[0] * 0.299 + p[1] * 0.587 + p[2] * 0.114);
+        count++;
+      }
+      colBrightness.push(count > 0 ? sum / count : 0);
+    }
+
+    let activeStartX = 0;
+    let activeEndX = img.width - 1;
+    while (activeStartX < img.width * 0.35 && colBrightness[activeStartX] <= 6.0) activeStartX++;
+    while (activeEndX > img.width * 0.65 && colBrightness[activeEndX] <= 6.0) activeEndX--;
+    const activeW = Math.max(100, activeEndX - activeStartX + 1);
+    const isPillarboxed = activeW < (img.width * 0.96);
+
     return {
       isLetterboxed,
+      isPillarboxed,
+      startX: isPillarboxed ? activeStartX : 0,
+      endX: isPillarboxed ? activeEndX : img.width - 1,
+      width: isPillarboxed ? activeW : img.width,
+      totalWidth: img.width,
       startY: primary.startY,
       endY: primary.endY,
       height: primary.height,
@@ -2967,14 +2996,18 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.restore();
 
   // 6. BOLD PURE-WHITE CENTERED NEWS HEADLINE INSIDE RED CARD
-  const cleanHeadline = (hookHeadline || 'Major National Leadership Announcement & Breaking Policy Briefing')
+  let cleanHeadline = (hookHeadline || 'Major National Leadership Announcement & Breaking Policy Briefing')
     .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1FA70}-\u{1FAFF}]/gu, '')
     .replace(/\n+/g, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/^["'“”\s]+/, '')
-    .replace(/["'“”\s]+$/, '')
     .trim();
+  // Only strip matching quotes if they wrap the ENTIRE headline (preserve quoted speech like "'...': Speaker")
+  if (/^["'“].*["'”]$/.test(cleanHeadline) && !/["'”]\s*[:\-–—]/.test(cleanHeadline)) {
+    cleanHeadline = cleanHeadline.replace(/^["'“]+|["'”]+$/g, '').trim();
+  }
 
+  const hasDevanagari = /[\u0900-\u097F]/.test(cleanHeadline);
+  const lineHeightFactor = hasDevanagari ? 1.34 : 1.24;
   const tokens = parseHeadlineTokens(cleanHeadline);
   const maxHeadlineW = bannerW - 96; // Generous 48px inner horizontal padding on each side
   const maxHeadlineH = bannerH - 52; // Clean vertical padding inside red card
@@ -2982,12 +3015,12 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   // Dynamically choose the largest crisp font size [58px -> 36px] that fits cleanly in <= 3 lines (or 4 if very long)
   let fontSize = 56;
   let lines = [];
-  let lineHeight = Math.round(fontSize * 1.24);
+  let lineHeight = Math.round(fontSize * lineHeightFactor);
 
   for (let candidateFs = 58; candidateFs >= 36; candidateFs -= 2) {
     ctx.font = `800 ${candidateFs}px ${fontStack}`;
     const candidateLines = wrapTokens(ctx, tokens, maxHeadlineW);
-    const candidateLH = Math.round(candidateFs * 1.24);
+    const candidateLH = Math.round(candidateFs * lineHeightFactor);
     const totalH = candidateLines.length * candidateLH;
     if (totalH <= maxHeadlineH && candidateLines.length <= 3) {
       fontSize = candidateFs;
@@ -2998,7 +3031,7 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
     if (candidateFs === 36) {
       fontSize = 36;
       lines = candidateLines.slice(0, 4);
-      lineHeight = Math.round(36 * 1.22);
+      lineHeight = Math.round(36 * lineHeightFactor);
     }
   }
 
@@ -3066,6 +3099,56 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.roundRect(cardX - 7, cardY - 7, cardW + 14, cardH + 14, cardRadius + 7);
   ctx.stroke();
   ctx.restore();
+
+  // 7D. Optional Top-Right Broadcast Channel Bug (Replaces erased competitor TV channel logo with OUR brand!)
+  if (options.showCornerChannelBug) {
+    const bugH = 62;
+    const bugLogoSize = 46;
+    const bugText = (options.shortBrandLabel || pageName).slice(0, 18).toUpperCase();
+    ctx.save();
+    ctx.font = `900 21px ${fontStack}`;
+    const bugTextW = ctx.measureText(bugText).width;
+    const bugW = Math.max(196, Math.round(bugLogoSize + bugTextW + 34));
+    const bugX = cardX + cardW - bugW - 20;
+    const bugY = cardY + 20;
+
+    // Broadcast Crimson-White Pill Shadow & Fill
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = brandRed;
+    ctx.beginPath();
+    ctx.roundRect(bugX, bugY, bugW, bugH, 12);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Small circular brand avatar inside the bug
+    const bLogoX = bugX + 10;
+    const bLogoY = bugY + Math.round((bugH - bugLogoSize) / 2);
+    if (existingAvatarPath) {
+      try {
+        const bImg = await loadImage(existingAvatarPath);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bLogoX + bugLogoSize / 2, bLogoY + bugLogoSize / 2, bugLogoSize / 2, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(bImg, bLogoX, bLogoY, bugLogoSize, bugLogoSize);
+        ctx.restore();
+      } catch (_) {}
+    }
+
+    // Crisp White Broadcast Label
+    ctx.font = `900 21px ${fontStack}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(bugText, bLogoX + bugLogoSize + 10, bugY + bugH / 2 + 1);
+    ctx.restore();
+  }
 
   // 8. LOCKED BOTTOM BRAND CAPSULE PILL & BISECTING RULE (ABP News Signature Footer)
   const rawHandle = options.page?.handle || cleanHandle;
@@ -3843,18 +3926,56 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
     // Automatically adapts the red-outlined rounded box to the EXACT aspect ratio of ANY video
     // (16:9, 1:1, 4:5, 4:3, 9:16, or arbitrary ratio) -> ZERO black bars, razor-sharp defined red border!
     let cropPrefix = '';
+    let delogoFilter = '';
     let activeW = inW;
     let activeH = inH;
 
+    const srcUser = (options.sourceUsername || '').toLowerCase().replace(/^@+/, '');
+    const isCompetitorTvNews = /aajtak|abpnews|abplive|zeenews|ndtv|news18|republic|indiatoday|dainikbhaskar/.test(srcUser) || options.removeSourceLogo === true;
+
     if (isVertical) {
       const bounds = await detectActiveVideoBounds(absPath);
-      if (bounds && bounds.isLetterboxed && bounds.height > 100) {
-        // Physically strip competitor headers / watermarks / black bars first
-        const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
-        const cropH = Math.floor(bounds.height / 2) * 2;
-        cropPrefix = `crop=in_w:${cropH}:0:${cropY},`;
+      if (bounds && (bounds.isLetterboxed || bounds.isPillarboxed) && bounds.height > 100) {
+        // Physically strip competitor black letterboxes AND side pillarboxes on all 4 sides
+        let cropX = Math.max(0, Math.floor((bounds.startX || 0) / 2) * 2);
+        let cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
+        let cropW = Math.floor((bounds.width || inW) / 2) * 2;
+        let cropH = Math.floor(bounds.height / 2) * 2;
+
+        // Trim 6px inward if rounded black mask corners exist on competitor reel
+        if (bounds.isPillarboxed && cropW > 200 && cropH > 200) {
+          cropX += 4;
+          cropY += 8;
+          cropW = Math.floor((cropW - 8) / 2) * 2;
+          cropH = Math.floor((cropH - 16) / 2) * 2;
+        }
+
+        // For tall TV news broadcast reels (e.g. Aaj Tak / Zee / ABP) that bake a competitor lower-third
+        // logo & duplicate subtitle into the bottom ~32%, crop cleanly above the competitor chyron
+        if (isCompetitorTvNews && (cropH / cropW) > 1.25) {
+          cropH = Math.floor((cropH * 0.68) / 2) * 2;
+          console.log(`[FFmpeg Helper] ✂️ [News Broadcast] Trimmed competitor bottom chyron/watermark band -> Active ${cropW}x${cropH}`);
+        }
+
+        cropPrefix = `crop=${cropW}:${cropH}:${cropX}:${cropY},`;
+        activeW = cropW;
         activeH = cropH;
-        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped competitor letterbox: Y=${cropY} H=${cropH}`);
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active bounds: (${cropX},${cropY}) ${cropW}x${cropH}`);
+      } else if (isCompetitorTvNews && (inH / inW) > 1.25) {
+        const cropH = Math.floor((inH * 0.72) / 2) * 2;
+        cropPrefix = `crop=in_w:${cropH}:0:0,`;
+        activeH = cropH;
+      }
+    }
+
+    // Smoothly erase top-right TV channel corner bug (e.g. Aaj Tak / ABP / Zee) via FFmpeg delogo + replace with our channel bug
+    if (isCompetitorTvNews && options.removeSourceLogo !== false) {
+      const dlX = Math.max(2, Math.floor(activeW * 0.72));
+      const dlY = Math.max(2, Math.floor(activeH * 0.02));
+      const dlW = Math.min(activeW - dlX - 2, Math.floor(activeW * 0.26));
+      const dlH = Math.min(activeH - dlY - 2, Math.floor(activeH * 0.22));
+      if (dlW > 20 && dlH > 20) {
+        delogoFilter = `delogo=x=${dlX}:y=${dlY}:w=${dlW}:h=${dlH},`;
       }
     }
 
@@ -3868,12 +3989,13 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
       cardRadius: newsGeom.cardRadius,
       bannerY: newsGeom.bannerY,
       bannerH: newsGeom.bannerH,
-      logoCenterY: newsGeom.logoCenterY
+      logoCenterY: newsGeom.logoCenterY,
+      showCornerChannelBug: Boolean(isCompetitorTvNews && options.removeSourceLogo !== false)
     };
 
     // Scale video directly to exact cutout dimensions (ZERO black bars!) and composite sharp red-bordered ABP overlay
     videoFilter = [
-      `[0:v]${cropPrefix}scale=${cardW}:${cardH}:flags=lanczos,setsar=1,pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
+      `[0:v]${cropPrefix}${delogoFilter}scale=${cardW}:${cardH}:flags=lanczos,setsar=1,pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
       '[v1][1:v]overlay=0:0[outv]'
     ].join(';');
   } else if (isVideoEssay) {
