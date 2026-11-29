@@ -662,7 +662,7 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.strictEqual(resolvePageTheme('news'), 'news_broadcast');
     assert.strictEqual(resolvePageTheme({}, 'news_broadcast'), 'news_broadcast');
 
-    // Verify 16:9, 1:1, 4:5, 9:16, and irregular aspect ratios preserve true ratio inside locked 916x1004 black box
+    // Verify 16:9, 1:1, 4:5, 9:16, and irregular aspect ratios dynamically resize the red-outlined cutout with ZERO black bars
     const ratioCases = [
       { w: 1920, h: 1080 }, // 16:9
       { w: 1080, h: 1080 }, // 1:1
@@ -672,13 +672,14 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     ];
     for (const rc of ratioCases) {
       const g = computeNewsVideoFitGeometry(rc.w, rc.h);
-      assert.strictEqual(g.boxW, 916);
-      assert.strictEqual(g.boxH, 1004);
-      assert.strictEqual(g.boxX, 82);
-      assert.strictEqual(g.boxY, 608);
-      assert.ok(g.fitW <= 916 && g.fitH <= 1004, 'Video must never overflow fixed red-outlined black box');
-      assert.strictEqual(g.fitW % 2, 0, 'Fitted width must be even');
-      assert.strictEqual(g.fitH % 2, 0, 'Fitted height must be even');
+      assert.strictEqual(g.boxW, g.fitW, 'Cutout width must match video width exactly (zero horizontal black bars)');
+      assert.strictEqual(g.boxH, g.fitH, 'Cutout height must match video height exactly (zero vertical black bars)');
+      assert.ok(g.cardW <= 916 && g.cardH <= 1004, 'Cutout must stay safely within max broadcast bounds');
+      assert.strictEqual(g.cardW % 2, 0, 'Fitted width must be even');
+      assert.strictEqual(g.cardH % 2, 0, 'Fitted height must be even');
+      assert.strictEqual(g.pillCenterY, 1716, 'Bottom brand pill must stay locked');
+      assert.strictEqual(g.stripeY, 1792, 'Bottom red stripe must stay locked');
+      assert.ok(g.cardY >= g.bannerY + g.bannerH + 24, 'Cutout must never collide with red headline card');
       const expectedRatio = rc.w / rc.h;
       const actualRatio = g.fitW / g.fitH;
       assert.ok(Math.abs(expectedRatio - actualRatio) < 0.02, `Aspect ratio drift too large for ${rc.w}x${rc.h}: ${expectedRatio} vs ${actualRatio}`);

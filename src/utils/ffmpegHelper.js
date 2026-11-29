@@ -2637,42 +2637,64 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
 }
 
 /**
- * Computes exact aspect-ratio-preserving video fit dimensions inside the fixed News Broadcast black box (916x1004).
- * Ensures ZERO distortion, ZERO clipping, and ZERO disturbance to the outer ABP-style news template
- * across 16:9, 1:1, 4:5, 4:3, 9:16, and any arbitrary aspect ratio.
+ * Computes exact aspect-ratio-preserving video & template geometry for the ABP News TV style broadcast frame.
+ * Dynamically resizes the red-outlined rounded cutout to match the EXACT aspect ratio of ANY video
+ * (16:9, 1:1, 4:5, 4:3, 9:16, or arbitrary irregular ratios) with ZERO black bars, ZERO distortion,
+ * and optically balanced placement of the top logo, red headline card, and locked footer.
  */
-function computeNewsVideoFitGeometry(inW, inH, boxW = 916, boxH = 1004, boxX = 82, boxY = 608) {
+function computeNewsVideoFitGeometry(inW, inH, maxW = 916, maxH = 1004) {
   const safeW = Math.max(2, Number(inW) || 1080);
   const safeH = Math.max(2, Number(inH) || 1080);
   const srcAspect = safeW / safeH;
-  const boxAspect = boxW / boxH;
+  const maxAspect = maxW / maxH;
 
-  let fitW, fitH;
-  if (srcAspect >= boxAspect) {
-    fitW = boxW;
-    fitH = Math.round(boxW / srcAspect);
+  let cardW, cardH;
+  if (srcAspect >= maxAspect) {
+    cardW = maxW;
+    cardH = Math.round(maxW / srcAspect);
   } else {
-    fitH = boxH;
-    fitW = Math.round(boxH * srcAspect);
+    cardH = maxH;
+    cardW = Math.round(maxH * srcAspect);
   }
 
   // Enforce even dimensions for yuv420p / libx264 compliance
-  fitW = Math.max(2, Math.floor(fitW / 2) * 2);
-  fitH = Math.max(2, Math.floor(fitH / 2) * 2);
+  cardW = Math.max(2, Math.floor(cardW / 2) * 2);
+  cardH = Math.max(2, Math.floor(cardH / 2) * 2);
+  const cardX = Math.floor((1080 - cardW) / 2);
 
-  const offsetX = Math.floor((boxW - fitW) / 2);
-  const offsetY = Math.floor((boxH - fitH) / 2);
+  // Cohesive Vertical Balancing: keep [Logo + Red Headline Card + 32px gap + Video Box] unified & optically centered
+  const bannerH = 340;
+  const logoToBannerGap = 68;
+  const logoHalfH = 32;
+  const bannerToVideoGap = 32;
+  const groupHeight = logoHalfH + logoToBannerGap + bannerH + bannerToVideoGap + cardH;
+  const topSafeY = 118;
+  const bottomSafeY = 1656;
+  const groupTopY = Math.max(topSafeY, Math.round(topSafeY + (bottomSafeY - topSafeY - groupHeight) / 2));
+
+  const logoCenterY = groupTopY + logoHalfH;
+  const bannerY = logoCenterY + logoToBannerGap;
+  const cardY = Math.floor((bannerY + bannerH + bannerToVideoGap) / 2) * 2;
+  const cardRadius = Math.max(20, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.055)));
 
   return {
-    boxX,
-    boxY,
-    boxW,
-    boxH,
-    fitW,
-    fitH,
-    offsetX,
-    offsetY,
-    aspectRatio: +(fitW / fitH).toFixed(4)
+    boxX: cardX,
+    boxY: cardY,
+    boxW: cardW,
+    boxH: cardH,
+    cardX,
+    cardY,
+    cardW,
+    cardH,
+    fitW: cardW,
+    fitH: cardH,
+    cardRadius,
+    logoCenterY,
+    bannerY,
+    bannerH,
+    pillCenterY: 1716,
+    stripeY: 1792,
+    aspectRatio: +(cardW / cardH).toFixed(4)
   };
 }
 
@@ -2682,8 +2704,8 @@ function computeNewsVideoFitGeometry(inW, inH, boxW = 916, boxH = 1004, boxX = 8
  * - Light cool-grey studio backdrop (#EAECEF–#F4F5F7) with subtle geometric broadcast accents (top-left diagonal-striped circle, faint corner polygons & dot-grid clusters)
  * - Top Brand Lockup: [Brand Avatar / Mark] [Page Name in Broadcast Red] [Solid Crimson LIVE Box]
  * - Signature Crimson-Red Rounded-Rectangle Headline Card (~91% width, soft shadow, bold centered pure-white 2–3 line headline)
- * - Central Inset Rounded-Corner Video Cutout (~85% width x ~52% height, 44px radius) framed with a crisp vibrant crimson border
- * - Bottom centered brand/handle capsule pill bisected by a thin light-grey rule + full-width edge-to-edge solid red accent stripe above Instagram's safe bottom margin
+ * - Dynamic Exact-Ratio Rounded Video Cutout framed with a bold, sharply defined 10px vibrant crimson border (ZERO black bars for 16:9, 1:1, 4:5, 9:16, or custom ratios)
+ * - Locked bottom centered brand/handle capsule pill bisected by a thin light-grey rule + full-width edge-to-edge solid red accent stripe
  */
 async function generateNewsBroadcastOverlay(handle, options = {}) {
   const cleanHandle = (handle || options.page?.handle || 'dainik_news24').replace(/^@+/, '');
@@ -2703,14 +2725,15 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   }
   const hookHeadline = rawHookCandidate;
 
-  // Locked ABP News TV Reel Proportions (1080x1920)
-  // Template geometry NEVER shifts regardless of input video ratio (16:9, 1:1, 4:5, 9:16, or custom).
-  // Every video fits cleanly at its true original aspect ratio inside this fixed black rounded box + red outline.
-  const cardW = options.allowCustomGeometry && options.cardW !== undefined ? Math.min(options.cardW, 950) : 916;
-  const cardH = options.allowCustomGeometry && options.cardH !== undefined ? Math.min(options.cardH, 1040) : 1004;
-  const cardX = options.allowCustomGeometry && options.cardX !== undefined ? options.cardX : Math.round((1080 - cardW) / 2);
-  const cardY = options.allowCustomGeometry && options.cardY !== undefined ? options.cardY : 608;
-  const cardRadius = options.cardRadius !== undefined ? options.cardRadius : 44;
+  // Dynamic Ratio-Matched Cutout Geometry (zero black bars; border hugs video cleanly)
+  const fallbackGeom = computeNewsVideoFitGeometry(options.cardW || 916, options.cardH || 1004);
+  const cardW = options.cardW !== undefined ? Math.min(options.cardW, 950) : fallbackGeom.cardW;
+  const cardH = options.cardH !== undefined ? Math.min(options.cardH, 1040) : fallbackGeom.cardH;
+  const cardX = options.cardX !== undefined ? options.cardX : Math.floor((1080 - cardW) / 2);
+  const cardY = options.cardY !== undefined ? options.cardY : fallbackGeom.cardY;
+  const cardRadius = options.cardRadius !== undefined
+    ? options.cardRadius
+    : Math.max(20, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.055)));
 
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
   const width = 1080;
@@ -2800,14 +2823,17 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   // 3. Headline Banner Geometry (Wider than video cutout: ~91.5% width)
   const bannerW = 988;
   const bannerX = Math.round((width - bannerW) / 2); // 46px
-  const bannerGapAboveVideo = 28;
-  const bannerBottomY = cardY - bannerGapAboveVideo; // 580px
-  const bannerH = Math.min(344, Math.max(270, bannerBottomY - 232)); // 344px
-  const bannerY = bannerBottomY - bannerH; // 236px
+  const bannerH = options.bannerH || 340;
+  const bannerGapAboveVideo = 32;
+  const bannerY = options.bannerY !== undefined
+    ? options.bannerY
+    : Math.max(216, cardY - bannerGapAboveVideo - bannerH);
   const bannerRadius = 44;
 
   // 4. TOP BRAND LOCKUP: [Brand Icon] [Channel Name in Red] [LIVE Red Box]
-  const logoCenterY = Math.max(120, Math.round(bannerY - 68)); // ~168px
+  const logoCenterY = options.logoCenterY !== undefined
+    ? options.logoCenterY
+    : Math.max(120, Math.round(bannerY - 68));
   const brandingDir = path.join(__dirname, '..', '..', 'public', 'branding');
   const candidateAvatarPaths = [
     options.avatarPath,
@@ -2993,7 +3019,20 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   });
   ctx.restore();
 
-  // 7. CENTRAL ROUNDED-CORNER VIDEO CUTOUT (Cleanly masks video into smooth rounded corners!)
+  // 7. RATIO-MATCHED ROUNDED VIDEO CUTOUT + ULTRA-DEFINED CRIMSON BORDER (Zero Black Bars!)
+  // 7A. Soft Studio Elevation Shadow behind the video frame
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = brandRed;
+  ctx.beginPath();
+  ctx.roundRect(cardX - 4, cardY - 4, cardW + 8, cardH + 8, cardRadius + 4);
+  ctx.fill();
+  ctx.restore();
+
+  // 7B. Cleanly Clear Exact Rounded Cutout so Video Plays Edge-to-Edge with Zero Black Bars
   ctx.save();
   ctx.beginPath();
   ctx.roundRect(cardX, cardY, cardW, cardH, cardRadius);
@@ -3001,21 +3040,28 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.clearRect(cardX, cardY, cardW, cardH);
   ctx.restore();
 
-  // 7B. Crisp Solid Bright-Red Rounded Frame Border around Video Window
+  // 7C. Razor-Sharp Defined Solid Bright-Red Border Framing Every Video Ratio
   ctx.save();
   ctx.strokeStyle = brandRed;
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 10;
   ctx.beginPath();
-  ctx.roundRect(cardX, cardY, cardW, cardH, cardRadius);
+  ctx.roundRect(cardX - 2, cardY - 2, cardW + 4, cardH + 4, cardRadius + 2);
+  ctx.stroke();
+
+  // Subtle crisp outer highlight ring for studio broadcast definition
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(cardX - 7, cardY - 7, cardW + 14, cardH + 14, cardRadius + 7);
   ctx.stroke();
   ctx.restore();
 
-  // 8. BOTTOM BRAND CAPSULE PILL & BISECTING RULE (ABP News Signature Footer)
+  // 8. LOCKED BOTTOM BRAND CAPSULE PILL & BISECTING RULE (ABP News Signature Footer)
   const rawHandle = options.page?.handle || cleanHandle;
   const displayHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle.replace(/^@+/, '')}`;
   const pillLabel = options.footerLabel || displayHandle;
 
-  const pillCenterY = Math.min(1722, cardY + cardH + 98);
+  const pillCenterY = 1716;
   const pillH = 48;
   ctx.font = `600 24px ${fontStack}`;
   const pillTextW = ctx.measureText(pillLabel).width;
@@ -3050,8 +3096,8 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.fillText(pillLabel, width / 2, pillCenterY + 1);
   ctx.restore();
 
-  // 9. FULL-WIDTH EDGE-TO-EDGE SOLID BRIGHT-RED ACCENT STRIPE
-  const stripeY = Math.min(1800, pillCenterY + 72);
+  // 9. LOCKED FULL-WIDTH EDGE-TO-EDGE SOLID BRIGHT-RED ACCENT STRIPE
+  const stripeY = 1792;
   ctx.save();
   ctx.fillStyle = brandRed;
   ctx.fillRect(0, stripeY, width, 12);
@@ -3782,29 +3828,41 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   let cardW, cardH, cardX, cardY, videoFilter;
 
   if (isNews) {
-    // Locked ABP News TV Style Broadcast Layout: Fixed Rounded Black Box + Red Outline (916x1004 @ 82, 608)
-    // Preserves TRUE original aspect ratio for 16:9, 1:1, 4:5, 4:3, 9:16, and ANY irregular ratio
-    // without stretching, cutting off content, or disturbing the outer news template!
-    cardW = 916;
-    cardH = 1004;
-    cardX = 82;
-    cardY = 608;
-
+    // Dynamic Exact-Ratio ABP News TV Broadcast Layout:
+    // Automatically adapts the red-outlined rounded box to the EXACT aspect ratio of ANY video
+    // (16:9, 1:1, 4:5, 4:3, 9:16, or arbitrary ratio) -> ZERO black bars, razor-sharp defined red border!
     let cropPrefix = '';
+    let activeW = inW;
+    let activeH = inH;
+
     if (isVertical) {
       const bounds = await detectActiveVideoBounds(absPath);
       if (bounds && bounds.isLetterboxed && bounds.height > 100) {
-        // Physically strip competitor headers / watermarks / black bars before aspect-safe fit
+        // Physically strip competitor headers / watermarks / black bars first
         const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
         const cropH = Math.floor(bounds.height / 2) * 2;
         cropPrefix = `crop=in_w:${cropH}:0:${cropY},`;
-        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped competitor letterbox: Y=${cropY} H=${cropH} -> Aspect-safe fit inside ${cardW}x${cardH} black box @ (${cardX},${cardY})`);
+        activeH = cropH;
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped competitor letterbox: Y=${cropY} H=${cropH}`);
       }
     }
 
-    // Aspect-ratio-preserving fit inside fixed 916x1004 pure-black box, then composite locked red-outlined ABP overlay
+    const newsGeom = computeNewsVideoFitGeometry(activeW, activeH);
+    cardW = newsGeom.cardW;
+    cardH = newsGeom.cardH;
+    cardX = newsGeom.cardX;
+    cardY = newsGeom.cardY;
+    options = {
+      ...options,
+      cardRadius: newsGeom.cardRadius,
+      bannerY: newsGeom.bannerY,
+      bannerH: newsGeom.bannerH,
+      logoCenterY: newsGeom.logoCenterY
+    };
+
+    // Scale video directly to exact cutout dimensions (ZERO black bars!) and composite sharp red-bordered ABP overlay
     videoFilter = [
-      `[0:v]${cropPrefix}scale=${cardW}:${cardH}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,pad=${cardW}:${cardH}:(ow-iw)/2:(oh-ih)/2:color=black,pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
+      `[0:v]${cropPrefix}scale=${cardW}:${cardH}:flags=lanczos,setsar=1,pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
       '[v1][1:v]overlay=0:0[outv]'
     ].join(';');
   } else if (isVideoEssay) {
