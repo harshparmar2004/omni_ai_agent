@@ -294,8 +294,8 @@ class JobWorkerPool {
         if (fs.existsSync(cand)) localVideoPath = cand;
       }
 
-      // For video-essay (Cult Information), prioritize detecting the EXACT on-screen headline from the reel
-      if (isVideoEssay && localVideoPath) {
+      // For video-essay (Cult Information) Reels, prioritize detecting the EXACT on-screen headline from the reel video
+      if (isVideoEssay && mediaType === 'reel' && localVideoPath) {
         try {
           const { detectOnScreenHeadline } = require('./videoVisionService');
           const visionRes = await detectOnScreenHeadline(localVideoPath);
@@ -350,18 +350,16 @@ class JobWorkerPool {
       let pubResult = null;
       let processedMediaPaths = [...mediaPaths];
       let feedVideoPath = mediaPaths[0];
-      let pageTheme = 'gta6';
+      let savedTemplate = null;
+      try {
+        savedTemplate = getPageTemplate(page.id, page.template_slug || 'default') || getPageTemplate(page.id, 'default');
+      } catch (_) {}
+      const explicitTheme = savedTemplate?.template_type || page.template_slug || page.template_preset || page.brand_theme;
+      let pageTheme = isInfluencerPage ? 'cherry' : resolvePageTheme(page, explicitTheme);
       let storyPromise = null;
+      let carouselSwapSummary = '';
 
       if (mediaType === 'reel') {
-        // Dynamic template resolution from page_templates table
-        let savedTemplate = null;
-        try {
-          savedTemplate = getPageTemplate(page.id, page.template_slug || 'default') || getPageTemplate(page.id, 'default');
-        } catch (_) {}
-
-        const explicitTheme = savedTemplate?.template_type || page.template_slug || page.template_preset || page.brand_theme;
-        pageTheme = isInfluencerPage ? 'cherry' : resolvePageTheme(page, explicitTheme);
 
         const themeLabels = {
           cherry: 'Cherry Rose-Gold Ambient',
@@ -498,7 +496,9 @@ class JobWorkerPool {
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths.length > 0) {
               carouselPaths = swapRes.mediaPaths;
               processedMediaPaths = [...carouselPaths];
-              console.log(`[Job Worker] 🎨 Carousel Brand & Theme Engine rebranded ${swapRes.swappedCount}/${carouselPaths.length} slide(s) (${swapRes.recoloredCount || 0} theme-recolored to ${swapRes.themeAccent || 'brand'}) -> ${page.handle}`);
+              const droppedCnt = swapRes.droppedPromoSlides?.length || 0;
+              carouselSwapSummary = `${swapRes.swappedCount}/${carouselPaths.length} slides rebranded (${swapRes.themeAccent || 'brand'})${droppedCnt ? `, ${droppedCnt} promo slide blocked` : ''}`;
+              console.log(`[Job Worker] 🎨 Carousel Brand & Theme Engine: ${carouselSwapSummary} -> ${page.handle}`);
             }
           } catch (swapErr) {
             console.warn(`[Job Worker] Carousel brand swap notice: ${swapErr.message}`);
@@ -566,18 +566,19 @@ class JobWorkerPool {
         } catch (e) {}
       }
 
+      const mediaDisplayLabel = mediaType === 'carousel' ? 'Carousel' : (mediaType === 'image' ? 'Post' : 'Reel');
       const initialSuccessLines = [
         `⚡ <b>Agent 1 (Reposter Engine) Engaged:</b> <code>#${shortcode}</code>`,
         `📱 <b>Destination:</b> <code>${page.handle}</code> (${escapeHtml(page.name)})`,
         ``,
         `✅ <b>1. Ingest:</b> Cloud runner connected & active`,
-        `✅ <b>2. Download:</b> 1080p Media Transcoded`,
+        `✅ <b>2. Download & Brand:</b> ${carouselSwapSummary ? escapeHtml(carouselSwapSummary) : '1080p Media Transcoded'}`,
         `✅ <b>3. AI Hook & Copy:</b> Viral Caption & Hooks Ready`,
-        `✅ <b>4. Publishing:</b> Feed Reel Published Live`,
+        `✅ <b>4. Publishing:</b> Feed ${mediaDisplayLabel} Published Live`,
         autoPostStory ? `⏳ <i>Finalizing companion Instagram Story...</i>` : '',
         ``,
         `🎉 <b>Published Live to Instagram!</b>`,
-        `🌐 <b>Live Reel:</b> <a href="${pubResult.permalink}">${pubResult.permalink}</a>`,
+        `🌐 <b>Live ${mediaDisplayLabel}:</b> <a href="${pubResult.permalink}">${pubResult.permalink}</a>`,
         ``,
         `📝 <b>Instagram Post Caption:</b>`,
         `<blockquote>${escapeHtml(finalCaption)}</blockquote>`

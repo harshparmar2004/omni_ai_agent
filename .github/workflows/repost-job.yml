@@ -86,6 +86,9 @@ jobs:
               '6': 'Dainik News 24 (@dainik_news24)'
             };
             const pageId = '${{ github.event.inputs.page_id }}';
+            const inputUrl = '${{ github.event.inputs.url }}';
+            const scMatch = inputUrl.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+            const shortcode = scMatch ? scMatch[1] : 'post';
             const destName = pageMap[pageId] || ('Page #' + pageId);
             if (!token || !msgId) process.exit(0);
             fetch('https://api.telegram.org/bot' + token + '/editMessageText', {

@@ -537,7 +537,7 @@ async function handler(req, res) {
       }
 
       await dispatchJobToRunner({
-        url: `https://www.instagram.com/reel/${shortcode}/`,
+        url: `https://www.instagram.com/p/${shortcode}/`,
         shortcode,
         pageId,
         chatId,
@@ -720,7 +720,7 @@ async function handler(req, res) {
 
   const rawUrl = match[0];
   const shortcode = match[1];
-  const reelUrl = `https://www.instagram.com/reel/${shortcode}/`;
+  const reelUrl = `https://www.instagram.com/p/${shortcode}/`;
 
   console.log(`[Webhook] Inbound Instagram URL: ${rawUrl} (Shortcode: ${shortcode})`);
 
@@ -747,9 +747,9 @@ async function handler(req, res) {
 
   await sendTelegram(
     chatId,
-    `📥 <b>Instagram Reel Received!</b>\n\n` +
+    `📥 <b>Instagram Post / Reel Received!</b>\n\n` +
     `🔗 <b>Shortcode:</b> <code>#${shortcode}</code>\n\n` +
-    `👉 <b>Which page do you want to upload this reel to?</b>`,
+    `👉 <b>Which page do you want to upload this to?</b>`,
     {
       reply_markup: {
         inline_keyboard: keyboard
