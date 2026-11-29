@@ -1560,19 +1560,41 @@ const PROMO_OUTRO_PATTERNS = [
 ];
 
 /**
- * Extracts a single frame from a video file using FFmpeg for OCR/visual inspection.
+ * Extracts a single frame from a video file at timestamp sec using FFmpeg for OCR/visual inspection.
  */
-function extractSingleFrameFromVideo(videoPath, outImgPath) {
+function extractSingleFrameFromVideo(videoPath, outImgPath, sec = 0.35) {
   const { spawnSync } = require('child_process');
   const res = spawnSync('ffmpeg', [
-    '-y', '-ss', '0.35', '-i', videoPath, '-vframes', '1', '-q:v', '2', outImgPath
+    '-y', '-ss', String(sec), '-i', videoPath, '-vframes', '1', '-q:v', '2', outImgPath
   ], { stdio: 'pipe', timeout: 20000 });
   if (res.status === 0 && fs.existsSync(outImgPath)) return outImgPath;
-  // Fallback at 0.0s for very short clips
-  const res2 = spawnSync('ffmpeg', [
-    '-y', '-i', videoPath, '-vframes', '1', '-q:v', '2', outImgPath
-  ], { stdio: 'pipe', timeout: 20000 });
-  return (res2.status === 0 && fs.existsSync(outImgPath)) ? outImgPath : null;
+  if (sec > 0) {
+    const res2 = spawnSync('ffmpeg', [
+      '-y', '-i', videoPath, '-vframes', '1', '-q:v', '2', outImgPath
+    ], { stdio: 'pipe', timeout: 20000 });
+    return (res2.status === 0 && fs.existsSync(outImgPath)) ? outImgPath : null;
+  }
+  return null;
+}
+
+/**
+ * Checks whether a horizontal band [y0..y1] is temporally static between two video frames
+ * (e.g. a static editorial headline panel baked below a moving video clip on Slide 1).
+ */
+function isRegionTemporallyStatic(dataA, dataB, W, H, y0, y1) {
+  if (!dataA || !dataB || dataA.length !== dataB.length) return true;
+  const ry0 = Math.max(0, Math.floor(y0));
+  const ry1 = Math.min(H, Math.ceil(y1));
+  let diffSum = 0;
+  let samples = 0;
+  for (let y = ry0; y < ry1; y += 4) {
+    for (let x = 0; x < W; x += 6) {
+      const p = (y * W + x) * 4;
+      diffSum += (Math.abs(dataA[p] - dataB[p]) + Math.abs(dataA[p + 1] - dataB[p + 1]) + Math.abs(dataA[p + 2] - dataB[p + 2])) / 3;
+      samples++;
+    }
+  }
+  return samples > 0 ? (diffSum / samples) < 14.0 : true;
 }
 
 /**
@@ -1715,11 +1737,22 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
 }
 
 /**
- * Replaces top/bottom corner competitor profile headers on VIDEO slides (.mp4) inside mixed carousels
- * (e.g. @evolving.ai Slides 2-18 top-right "[avatar] Evolving AI @evolving.ai") via single-pass FFmpeg PNG overlay.
+ * Replaces competitor branding AND themes static editorial headlines on VIDEO slides (.mp4) inside carousels:
+ * - Inner video slides (e.g. @evolving.ai Slides 2-18): swaps top/bottom corner profile headers -> OUR brand + handle
+ * - Front/Cover video slides (Slide 1 = .mp4 with moving top video + static ──── BRAND ──── headline card below):
+ *   replaces divider bar with ──── CULT INFORMATION ──── (#CCFF00 lines) AND recolors/highlights the static bottom
+ *   headline into our page's theme color via a feathered transparent PNG overlay (100% original video motion + audio preserved!).
  */
 async function brandSwapVideoSlide(videoPath, options = {}) {
-  const { sourceUsername = '', page = {}, worker = null, outputDir = null, brandText = null, extraCompetitorTerms = [] } = options;
+  const {
+    sourceUsername = '',
+    page = {},
+    worker = null,
+    outputDir = null,
+    brandText = null,
+    isCoverSlide = false,
+    extraCompetitorTerms = []
+  } = options;
   const publicDir = path.join(__dirname, '..', '..', 'public');
   const absPath = (path.isAbsolute(videoPath) && fs.existsSync(videoPath))
     ? videoPath
@@ -1732,15 +1765,17 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
   const os = require('os');
   const { spawnSync } = require('child_process');
   const tmpId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const framePath = path.join(os.tmpdir(), `omni_vidslide_${tmpId}.jpg`);
+  const framePath = path.join(os.tmpdir(), `omni_vidslide1_${tmpId}.jpg`);
+  const framePath2 = path.join(os.tmpdir(), `omni_vidslide2_${tmpId}.jpg`);
   const patchPath = path.join(os.tmpdir(), `omni_vidpatch_${tmpId}.png`);
 
   let localWorker = worker;
   let ownsWorker = false;
 
   try {
-    const extracted = extractSingleFrameFromVideo(absPath, framePath);
+    const extracted = extractSingleFrameFromVideo(absPath, framePath, 0.35);
     if (!extracted) return { swapped: false, outputPath: absPath, detections: [] };
+    const extracted2 = extractSingleFrameFromVideo(absPath, framePath2, 1.6);
 
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
     if (!localWorker) {
@@ -1752,26 +1787,54 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     const img = await loadImage(extracted);
     const W = img.width;
     const H = img.height;
+    const uiScale = Math.max(0.65, W / 1080);
 
-    const hasTarget = Boolean(sourceUsername || extraCompetitorTerms.length > 0);
-    if (!hasTarget) return { swapped: false, outputPath: absPath, detections: [] };
-
-    const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms);
-    // Only replace corner/header watermarks on video slides (top 16% or bottom 14%) so we never overwrite moving scene content
-    const cornerDets = detections.filter(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.86);
-    if (cornerDets.length === 0) {
-      return { swapped: false, outputPath: absPath, detections: [] };
-    }
-
-    // Build transparent overlay patch covering ONLY the competitor profile header/badge box
     const srcCanvas = createCanvas(W, H);
     const srcCtx = srcCanvas.getContext('2d');
     srcCtx.drawImage(img, 0, 0, W, H);
     const srcData = srcCtx.getImageData(0, 0, W, H).data;
 
+    let frame2Data = null;
+    if (extracted2 && fs.existsSync(extracted2)) {
+      try {
+        const img2 = await loadImage(extracted2);
+        const c2 = createCanvas(W, H);
+        const ctx2 = c2.getContext('2d');
+        ctx2.drawImage(img2, 0, 0, W, H);
+        frame2Data = ctx2.getImageData(0, 0, W, H).data;
+      } catch (_) {}
+    }
+
+    const hasTarget = Boolean(sourceUsername || extraCompetitorTerms.length > 0);
+    const detections = hasTarget
+      ? await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms)
+      : [];
+
+    // Also check symmetrical divider-bar cover lockups on video cover slides (e.g. ──── EVOLVING [AI] ──── / ──── TECHNOLOGY ────)
+    if (detections.length === 0 && isCoverSlide) {
+      const dividerRows = findHorizontalDividerCandidateRows(img);
+      const geomLockup = detectStandaloneDividerBarLockup(srcData, W, H, dividerRows);
+      if (geomLockup) detections.push(geomLockup);
+    }
+
+    const cornerDets = detections.filter(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.86);
+    const midDets = detections.filter(d => d.bbox.y1 > H * 0.16 && d.bbox.y0 < H * 0.86);
+
+    // Check if any mid-slide detection sits on an editorial cover divider bar
+    let coverDivider = null;
+    let coverDividerDet = null;
+    for (const md of midDets) {
+      const div = detectDividerBarAroundBox(srcData, W, H, md.bbox);
+      if (div.found) {
+        coverDivider = div;
+        coverDividerDet = md;
+        md.hasDivider = true;
+        break;
+      }
+    }
+
     const patchCanvas = createCanvas(W, H);
     const pctx = patchCanvas.getContext('2d');
-
     const themeAccent = resolveThemeAccent(page, options.accentHex || null);
     const rawBrandLabel = (
       brandText ||
@@ -1781,44 +1844,164 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     ).trim().toUpperCase();
     const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
 
-    // Merge adjacent top-corner detections (e.g. "Evolving AI" + "@evolving.ai" stacked vertically)
-    let minX = Math.min(...cornerDets.map(d => d.bbox.x0));
-    let minY = Math.min(...cornerDets.map(d => d.bbox.y0));
-    let maxX = Math.max(...cornerDets.map(d => d.bbox.x1));
-    let maxY = Math.max(...cornerDets.map(d => d.bbox.y1));
+    let madeVisualChange = false;
+    let themeRecolor = { recolored: false, mode: 'none' };
+    const appliedDets = [];
 
-    const centerX = (minX + maxX) / 2;
-    const isTopRight = centerX >= W * 0.50;
-    const blockH = Math.max(18, maxY - minY);
+    // 1. Handle Cover-Video Divider Bar & Static Editorial Headline Panel (Slide 1 = .mp4!)
+    if (coverDivider && coverDividerDet) {
+      const workCanvas = createCanvas(W, H);
+      const wctx = workCanvas.getContext('2d');
+      wctx.drawImage(img, 0, 0, W, H);
 
-    // Generous left/right expansion to cover circular profile avatar + blue verified badge + handle underneath!
-    const coverX0 = isTopRight ? Math.max(0, Math.min(minX - Math.round(W * 0.13), Math.round(W * 0.66))) : Math.max(0, minX - Math.round(W * 0.10));
-    const coverX1 = isTopRight ? W : Math.min(W, maxX + Math.round(W * 0.14));
-    const coverY0 = Math.max(0, minY - Math.round(blockH * 0.65));
-    const coverY1 = Math.min(H, maxY + Math.round(blockH * 1.15));
+      const lineEraseHalfH = Math.max(5, Math.round(6 * uiScale));
+      eraseRegionCleanly(wctx, W, H, coverDivider.lineLeftX - Math.round(6 * uiScale), coverDivider.lineY - lineEraseHalfH, coverDivider.lineRightX + Math.round(6 * uiScale), coverDivider.lineY + lineEraseHalfH);
+      const tightHalfH = Math.round(16 * uiScale);
+      const eraseX0 = typeof coverDivider.gapLeftX === 'number'
+        ? Math.min(coverDividerDet.bbox.x0 - Math.round(10 * uiScale), coverDivider.gapLeftX - Math.round(6 * uiScale))
+        : coverDividerDet.bbox.x0 - Math.round(10 * uiScale);
+      const eraseX1 = typeof coverDivider.gapRightX === 'number'
+        ? Math.max(coverDividerDet.bbox.x1 + Math.round(10 * uiScale), coverDivider.gapRightX + Math.round(6 * uiScale))
+        : coverDividerDet.bbox.x1 + Math.round(10 * uiScale);
+      const bgStats = eraseRegionCleanly(wctx, W, H, eraseX0, coverDivider.lineY - tightHalfH, eraseX1, coverDivider.lineY + tightHalfH);
 
-    const bgStats = sampleHaloStats(srcData, W, H, coverX0, coverY0, coverX1, coverY1);
-    const isDarkBg = bgStats.luma < 145;
-    pctx.fillStyle = isDarkBg ? `rgb(${Math.min(24, bgStats.r)}, ${Math.min(24, bgStats.g)}, ${Math.min(24, bgStats.b)})` : `rgb(${bgStats.r}, ${bgStats.g}, ${bgStats.b})`;
-    pctx.fillRect(coverX0, coverY0, coverX1 - coverX0, coverY1 - coverY0);
+      const isDarkBg = bgStats.luma < 145;
+      const textColor = isDarkBg ? '#FFFFFF' : '#111111';
+      const fontSize = Math.round(24 * uiScale);
+      const tracking = Math.max(1.8 * uiScale, Math.round(fontSize * 0.10));
 
-    // Draw our destination brand lockup crisply in the same corner
-    const uiScale = Math.max(0.65, W / 1080);
-    const titleSize = Math.round(24 * uiScale);
-    const handleSize = Math.round(17 * uiScale);
-    const anchorX = isTopRight ? (W - Math.round(20 * uiScale)) : Math.round(20 * uiScale);
-    const midY = Math.round((coverY0 + coverY1) / 2);
+      wctx.save();
+      wctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+      wctx.fillStyle = textColor;
+      wctx.textBaseline = 'middle';
+      if (isDarkBg) {
+        wctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+        wctx.shadowBlur = Math.round(8 * uiScale);
+        wctx.shadowOffsetY = Math.round(2 * uiScale);
+      }
 
-    pctx.textAlign = isTopRight ? 'right' : 'left';
-    pctx.textBaseline = 'middle';
-    pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-    pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-    pctx.fillText(rawBrandLabel, anchorX, handleLabel ? (midY - Math.round(10 * uiScale)) : midY);
+      const anchorX = Math.round(W / 2);
+      const anchorY = coverDivider.lineY;
+      const measured = drawTrackedText(wctx, rawBrandLabel, anchorX, anchorY, tracking, 'center');
+      const barGap = Math.round(22 * uiScale);
+      const leftEnd = Math.round(measured.leftX - barGap);
+      const rightStart = Math.round(measured.rightX + barGap);
 
-    if (handleLabel) {
-      pctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
-      pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
-      pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
+      wctx.shadowBlur = Math.round(6 * uiScale);
+      wctx.strokeStyle = isDarkBg ? themeAccent.hex : textColor;
+      wctx.lineWidth = Math.max(2.5, 3.0 * uiScale);
+      wctx.lineCap = 'round';
+      if (leftEnd > coverDivider.lineLeftX + Math.round(12 * uiScale)) {
+        wctx.beginPath();
+        wctx.moveTo(coverDivider.lineLeftX, anchorY);
+        wctx.lineTo(leftEnd, anchorY);
+        wctx.stroke();
+      }
+      if (coverDivider.lineRightX > rightStart + Math.round(12 * uiScale)) {
+        wctx.beginPath();
+        wctx.moveTo(rightStart, anchorY);
+        wctx.lineTo(coverDivider.lineRightX, anchorY);
+        wctx.stroke();
+      }
+      wctx.restore();
+
+      const bottomIsStatic = isRegionTemporallyStatic(srcData, frame2Data, W, H, coverDivider.lineY + 12, H);
+      if (bottomIsStatic && options.recolorHeadlineAccent !== false) {
+        themeRecolor = await recolorEditorialHeadlineTheme(wctx, img, W, H, {
+          dividerInfo: coverDivider,
+          worker: localWorker,
+          page,
+          themeAccent
+        });
+      }
+
+      // Copy ONLY the static bottom card (or tight divider strip if motion occurs below) onto transparent patchCanvas
+      // with a clean top edge alpha feather so the moving video above plays 100% smoothly!
+      const stripTop = Math.max(0, coverDivider.lineY - Math.round(22 * uiScale));
+      const stripBot = bottomIsStatic ? H : Math.min(H, coverDivider.lineY + Math.round(22 * uiScale));
+      const stripH = stripBot - stripTop;
+      const stripImg = wctx.getImageData(0, stripTop, W, stripH);
+      const sd = stripImg.data;
+      const featherPx = Math.min(16, Math.round(14 * uiScale));
+      for (let y = 0; y < featherPx && y < stripH; y++) {
+        const a = Math.round(((y + 1) / (featherPx + 1)) * 255);
+        for (let x = 0; x < W; x++) {
+          sd[(y * W + x) * 4 + 3] = a;
+        }
+      }
+      pctx.putImageData(stripImg, 0, stripTop);
+      appliedDets.push(coverDividerDet);
+      madeVisualChange = true;
+    } else if (isCoverSlide && options.recolorHeadlineAccent !== false) {
+      // Blind Video Cover without divider bar: if the bottom 40% is a static dark headline panel, theme-recolor ONLY that static panel!
+      const botStart = Math.round(H * 0.60);
+      if (isRegionTemporallyStatic(srcData, frame2Data, W, H, botStart, H)) {
+        const workCanvas = createCanvas(W, H);
+        const wctx = workCanvas.getContext('2d');
+        wctx.drawImage(img, 0, 0, W, H);
+        themeRecolor = await recolorEditorialHeadlineTheme(wctx, img, W, H, {
+          worker: localWorker,
+          page,
+          themeAccent
+        });
+        if (themeRecolor.recolored) {
+          const stripImg = wctx.getImageData(0, botStart, W, H - botStart);
+          const sd = stripImg.data;
+          const featherPx = Math.min(16, Math.round(14 * uiScale));
+          for (let y = 0; y < featherPx && y < (H - botStart); y++) {
+            const a = Math.round(((y + 1) / (featherPx + 1)) * 255);
+            for (let x = 0; x < W; x++) sd[(y * W + x) * 4 + 3] = a;
+          }
+          pctx.putImageData(stripImg, 0, botStart);
+          madeVisualChange = true;
+        }
+      }
+    }
+
+    // 2. Handle Corner Profile Headers / Watermarks (top 16% or bottom 14%, e.g. "[avatar] Evolving AI @evolving.ai")
+    if (cornerDets.length > 0) {
+      let minX = Math.min(...cornerDets.map(d => d.bbox.x0));
+      let minY = Math.min(...cornerDets.map(d => d.bbox.y0));
+      let maxX = Math.max(...cornerDets.map(d => d.bbox.x1));
+      let maxY = Math.max(...cornerDets.map(d => d.bbox.y1));
+
+      const centerX = (minX + maxX) / 2;
+      const isTopRight = centerX >= W * 0.50;
+      const blockH = Math.max(18, maxY - minY);
+
+      const coverX0 = isTopRight ? Math.max(0, Math.min(minX - Math.round(W * 0.13), Math.round(W * 0.66))) : Math.max(0, minX - Math.round(W * 0.10));
+      const coverX1 = isTopRight ? W : Math.min(W, maxX + Math.round(W * 0.14));
+      const coverY0 = Math.max(0, minY - Math.round(blockH * 0.65));
+      const coverY1 = Math.min(H, maxY + Math.round(blockH * 1.15));
+
+      const bgStats = sampleHaloStats(srcData, W, H, coverX0, coverY0, coverX1, coverY1);
+      const isDarkBg = bgStats.luma < 145;
+      pctx.fillStyle = isDarkBg ? `rgb(${Math.min(24, bgStats.r)}, ${Math.min(24, bgStats.g)}, ${Math.min(24, bgStats.b)})` : `rgb(${bgStats.r}, ${bgStats.g}, ${bgStats.b})`;
+      pctx.fillRect(coverX0, coverY0, coverX1 - coverX0, coverY1 - coverY0);
+
+      const titleSize = Math.round(24 * uiScale);
+      const handleSize = Math.round(17 * uiScale);
+      const anchorX = isTopRight ? (W - Math.round(20 * uiScale)) : Math.round(20 * uiScale);
+      const midY = Math.round((coverY0 + coverY1) / 2);
+
+      pctx.textAlign = isTopRight ? 'right' : 'left';
+      pctx.textBaseline = 'middle';
+      pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+      pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
+      pctx.fillText(rawBrandLabel, anchorX, handleLabel ? (midY - Math.round(10 * uiScale)) : midY);
+
+      if (handleLabel) {
+        pctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
+        pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
+        pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
+      }
+
+      appliedDets.push(...cornerDets);
+      madeVisualChange = true;
+    }
+
+    if (!madeVisualChange) {
+      return { swapped: false, isVideo: true, outputPath: absPath, detections: [], themeRecolor };
     }
 
     fs.writeFileSync(patchPath, patchCanvas.toBuffer('image/png'));
@@ -1843,15 +2026,17 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         isVideo: true,
         outputPath: outPath,
         themeAccent: themeAccent.hex,
-        detections: cornerDets.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), bbox: d.bbox }))
+        themeRecolor,
+        detections: appliedDets.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), hasDivider: Boolean(d.hasDivider), bbox: d.bbox }))
       };
     }
-    return { swapped: false, isVideo: true, outputPath: absPath, detections: [] };
+    return { swapped: false, isVideo: true, outputPath: absPath, detections: [], themeRecolor };
   } catch (err) {
     console.warn(`[Carousel Brand Swapper] Video slide swap notice (${path.basename(absPath)}): ${err.message}`);
     return { swapped: false, isVideo: true, outputPath: absPath, detections: [], error: err.message };
   } finally {
     if (fs.existsSync(framePath)) { try { fs.unlinkSync(framePath); } catch (_) {} }
+    if (fs.existsSync(framePath2)) { try { fs.unlinkSync(framePath2); } catch (_) {} }
     if (fs.existsSync(patchPath)) { try { fs.unlinkSync(patchPath); } catch (_) {} }
     if (ownsWorker && localWorker) {
       try { await localWorker.terminate(); } catch (_) {}
@@ -1937,6 +2122,9 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             worker,
             outputDir,
             brandText,
+            isCoverSlide: i === 0,
+            accentHex: options.accentHex || null,
+            recolorHeadlineAccent: options.recolorHeadlineAccent,
             extraCompetitorTerms: options.extraCompetitorTerms || []
           })
         : await brandSwapSingleSlide(slidePath, {

@@ -598,12 +598,13 @@ class JobWorkerPool {
       } else if (autoPostStory && (mediaPaths[0] || processedMediaPaths[0])) {
         try {
           console.log(`[Job Worker] 🌟 Publishing Instagram Story for ${page.handle}...`);
-          const storyVideoInput = feedVideoPath || processedMediaPaths[0] || mediaPaths[0];
-          const storyImageInput = processedMediaPaths[0] || mediaPaths[0];
+          const primaryStoryMedia = processedMediaPaths[0] || mediaPaths[0];
+          const isStoryMediaVideo = mediaType === 'reel' || /\.(mp4|mov|webm|mkv)$/i.test(String(primaryStoryMedia || ''));
+          const storyVideoInput = mediaType === 'reel' ? (feedVideoPath || primaryStoryMedia) : primaryStoryMedia;
           storyResult = await publishStory({
             page,
-            videoPath: mediaType === 'reel' ? storyVideoInput : null,
-            imagePath: (mediaType === 'image' || mediaType === 'carousel') ? storyImageInput : null,
+            videoPath: isStoryMediaVideo ? storyVideoInput : null,
+            imagePath: !isStoryMediaVideo ? primaryStoryMedia : null,
             hookHeadline
           });
         } catch (storyErr) {

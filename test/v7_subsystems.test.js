@@ -951,6 +951,26 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       assert.strictEqual(promoFilterRes.droppedPromoSlides.length, 1, 'Trailing competitor newsletter/app promo slide MUST be auto-dropped');
       assert.strictEqual(promoFilterRes.mediaPaths.length, 2, 'Genuine cover & content slide must be preserved after dropping promo slide');
       assert.ok(promoFilterRes.droppedPromoSlides[0].score >= 8, 'Promo slide must score decisively high');
+
+      // Video-Front Cover Slide (.mp4 Slide 1) proof: animated top + static divider bar & blue headline bottom
+      const { spawnSync } = require('child_process');
+      const vidCoverPath = path.join(tmpDir, 'slide_1_cover.mp4');
+      const ffBuild = spawnSync('ffmpeg', [
+        '-y', '-loop', '1', '-i', s1Path, '-t', '2',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+        vidCoverPath
+      ], { stdio: 'pipe', timeout: 25000 });
+      if (ffBuild.status === 0 && fs.existsSync(vidCoverPath)) {
+        const vidCoverRes = await brandSwapCarouselSlides([vidCoverPath], {
+          sourceUsername: 'technology',
+          page: cultPage,
+          outputDir: path.join(tmpDir, 'vid_cover_out')
+        });
+        assert.strictEqual(vidCoverRes.swappedCount, 1, 'Video-front cover slide (.mp4) must swap divider bar & recolor headline');
+        assert.strictEqual(vidCoverRes.recoloredCount, 1, 'Video-front cover slide must recolor blue accent to #CCFF00');
+        assert.strictEqual(vidCoverRes.slideReports[0].isVideo, true);
+        assert.ok(vidCoverRes.mediaPaths[0].endsWith('.mp4') && fs.existsSync(vidCoverRes.mediaPaths[0]), 'Output must be a valid .mp4 video');
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -974,6 +994,7 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jobWorker.js'), 'utf8');
     assert.ok(workerSrc.includes('brandSwapCarouselSlides'), 'jobWorker.js must invoke brandSwapCarouselSlides in production');
     assert.ok(workerSrc.includes("mediaType === 'carousel'") && workerSrc.includes("mediaType === 'image'"), 'jobWorker.js must cover both carousel and single image posts');
+    assert.ok(workerSrc.includes('isStoryMediaVideo'), 'jobWorker.js must route video-front carousel Stories through videoPath');
     const pubSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'publisher.js'), 'utf8');
     assert.ok(pubSrc.includes("media_type: 'VIDEO'") && pubSrc.includes('is_carousel_item: true'), 'publisher.js must support mixed photo+video carousels');
     const dlPySrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'instagram_downloader.py'), 'utf8');
