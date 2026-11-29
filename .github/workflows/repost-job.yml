@@ -81,7 +81,9 @@ jobs:
               '1': 'GTA 6 Updates 007 (@gta6_updates_007)',
               '2': 'Movie Series 365 (@movie_series_365)',
               '3': 'Clubbing Cult (@clubbingcult)',
-              '4': 'Cult Information (@cult_information)'
+              '4': 'Cult Information (@cult_information)',
+              '5': 'Cherry (@cherry_official)',
+              '6': 'Dainik News 24 (@dainik_news24)'
             };
             const pageId = '${{ github.event.inputs.page_id }}';
             const destName = pageMap[pageId] || ('Page #' + pageId);
@@ -195,6 +197,10 @@ jobs:
           CULT_INFORMATION_META_ACCESS_TOKEN: ${{ secrets.CULT_INFO_META_ACCESS_TOKEN || secrets.CULT_INFORMATION_META_ACCESS_TOKEN }}
           CULT_INFO_IG_USER_ID: ${{ secrets.CULT_INFO_IG_USER_ID || secrets.CULT_INFORMATION_IG_USER_ID || '17841462998491309' }}
           CULT_INFORMATION_IG_USER_ID: ${{ secrets.CULT_INFO_IG_USER_ID || secrets.CULT_INFORMATION_IG_USER_ID || '17841462998491309' }}
+          NEWS_META_ACCESS_TOKEN: ${{ secrets.NEWS_META_ACCESS_TOKEN || secrets.DAINIK_NEWS_META_ACCESS_TOKEN }}
+          DAINIK_NEWS_META_ACCESS_TOKEN: ${{ secrets.DAINIK_NEWS_META_ACCESS_TOKEN || secrets.NEWS_META_ACCESS_TOKEN }}
+          NEWS_IG_USER_ID: ${{ secrets.NEWS_IG_USER_ID || secrets.DAINIK_NEWS_IG_USER_ID }}
+          DAINIK_NEWS_IG_USER_ID: ${{ secrets.DAINIK_NEWS_IG_USER_ID || secrets.NEWS_IG_USER_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '8887232624:AAGI8q912YhGLF10wfPc1EtOTR1DFzkVEkI' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

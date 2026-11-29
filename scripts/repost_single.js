@@ -130,6 +130,25 @@ async function main() {
       ig_user_id: process.env.CULT_INFO_IG_USER_ID || process.env.CULT_INFORMATION_IG_USER_ID || '17841462998491309',
       access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || 'IGAAYJvfGkRZCRBZAFpza2tBLUtNSHNIR0pyQXRzcU45dlJ0QWZAhTUR2bzFOTkZAXNm9qTFVfLUZA3b1FsdWRXRlUzbmNlMGhQcUEydkFGVWIwdzlIcFN3cXhwUWt1M1FsTFRWOFIzeXBvV296UTZAMMkh4OWc1eWJKUnVPRlR2MzBPdwZDZD',
       default_hashtags: '#cultinformation #information #culture #knowledge #curation #mustknow #explore'
+    },
+    {
+      id: 5,
+      slug: 'cherry',
+      name: 'Cherry',
+      handle: '@cherry_official',
+      ig_user_id: process.env.CHERRY_IG_USER_ID || 'PENDING_IG_USER_ID',
+      access_token: process.env.CHERRY_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
+      default_hashtags: '#cherry #aiinfluencer #lifestyle #fashion #digitalcreator'
+    },
+    {
+      id: 6,
+      slug: 'news',
+      name: 'Dainik News 24',
+      handle: '@dainik_news24',
+      ig_user_id: process.env.NEWS_IG_USER_ID || process.env.DAINIK_NEWS_IG_USER_ID || 'PENDING_IG_USER_ID',
+      access_token: process.env.NEWS_META_ACCESS_TOKEN || process.env.DAINIK_NEWS_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
+      default_hashtags: '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs',
+      template_preset: 'news_broadcast'
     }
   ];
 

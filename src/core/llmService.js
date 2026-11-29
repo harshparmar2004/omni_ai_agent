@@ -414,9 +414,24 @@ async function generateAiCaption({ rawCaption = '', sourceUsername = '', page = 
       hasDetectedOnScreenHook = true;
     } else if (cleanedSource && (/[\u0900-\u097F]/.test(cleanedSource) || cleanedSource.split(/\s+/).length >= 5)) {
       // News reels (Aaj Tak, ABP, ANI, PTI, etc.) typically carry the verified Hindi/English headline right in the source caption lead
-      const leadLine = cleanedSource.split(/\r?\n/)[0].replace(/^Watch\s*\|\s*/i, '').trim();
-      if (leadLine.length >= 16 && leadLine.length <= 145) {
-        headline = leadLine;
+      const firstSentence = cleanedSource
+        .replace(/^(?:Watch|Breaking|Big\s+Breaking|Exclusive|Live)\s*[|:\-–—]\s*/i, '')
+        .split(/\r?\n|(?<=[.!?।])\s+/)[0]
+        .replace(/[।.]+$/, '')
+        .trim();
+      if (firstSentence.length >= 16) {
+        if (firstSentence.length <= 135) {
+          headline = firstSentence;
+        } else {
+          // Cleanly trim on a word boundary to fit 3 crisp broadcast lines
+          const words = firstSentence.split(/\s+/);
+          let acc = '';
+          for (const w of words) {
+            if ((acc + ' ' + w).trim().length > 118) break;
+            acc = (acc + ' ' + w).trim();
+          }
+          headline = acc || firstSentence.slice(0, 118).trim();
+        }
         hasDetectedOnScreenHook = true;
         console.log(`[LLM Service] 📰 Extracted clean editorial news headline from source context: "${headline}"`);
       }

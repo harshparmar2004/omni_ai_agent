@@ -725,16 +725,28 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.ok(captionResult.caption.includes('#breakingnews') || captionResult.caption.includes('#latestnews') || captionResult.caption.includes('#dainiknews'), 'Must include news hashtags');
     assert.strictEqual(captionResult.hookHeadline, '**Jensen Huang** Returns Into Office As **CEO** Of NVIDIA Board');
 
-    // 6. Caption Builder Direct Formatting
+    // 6. Caption Builder Direct Formatting & HTML Entity / Competitor Purging
     const { buildCaption } = require('../src/core/captionBuilder');
     const builtCaption = buildCaption({
-      rawCaption: 'Prime Minister addresses the special national assembly today.',
+      rawCaption: '&#039;Prime Minister addresses assembly&#039; #AajTakGJ #ABPNews (Viral Reel, Aaj Tak, Trending) View all 1,229 comments',
       sourceUsername: 'other_news',
       page: newsPage
     });
     assert.ok(builtCaption.includes('Follow @dainik_news24'), 'buildCaption must format for Dainik News 24');
     assert.ok(!builtCaption.includes('other_news'), 'buildCaption must strip competitor handle');
+    assert.ok(!builtCaption.includes('&#039;') && !builtCaption.includes('&;'), 'HTML entities must be cleanly decoded');
+    assert.ok(!/aajtak|abpnews/i.test(builtCaption), 'Competitor TV news hashtags must be purged');
+    assert.ok(!/View all 1,229 comments/i.test(builtCaption), 'Scraped Instagram comment count tail must be stripped');
     assert.ok(builtCaption.includes('#breakingnews') || builtCaption.includes('#dainiknews'), 'Must include default news hashtags');
+
+    // 7. Deployed Cloud Runner & Workflow Page 6 Readiness Check
+    const { analyzeNewsReelLayout } = require('../src/utils/ffmpegHelper');
+    assert.strictEqual(typeof analyzeNewsReelLayout, 'function', 'Universal multi-frame news layout analyzer must be exported');
+    const workflowYml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'repost-job.yml'), 'utf8');
+    assert.ok(workflowYml.includes('NEWS_META_ACCESS_TOKEN'), 'GitHub Actions workflow must pass NEWS_META_ACCESS_TOKEN');
+    assert.ok(workflowYml.includes('Dainik News 24'), 'GitHub Actions workflow pageMap must include Page 6 Dainik News 24');
+    const runnerJs = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'repost_single.js'), 'utf8');
+    assert.ok(runnerJs.includes("slug: 'news'") && runnerJs.includes('NEWS_META_ACCESS_TOKEN'), 'Cloud runner must seed Page 6 news account');
   });
 });
 

@@ -2326,6 +2326,321 @@ async function detectActiveVideoBounds(videoOrImagePath) {
 }
 
 /**
+ * Universal Autonomous Multi-Frame News Reel Visual Analyzer (Zero Hardcoded Channel Lists!)
+ * Analyzes 3 temporal frames across ANY incoming Instagram reel to automatically detect:
+ * 1. Static competitor templates/borders/headers/footers of ANY color (ABP light-grey+red card, Aaj Tak black bars, @theaifocus header, etc.)
+ * 2. Static bottom TV news chyrons, ticker bars, and baked-in duplicate subtitle strips
+ * 3. Static corner competitor logos/watermarks in ALL 4 corners (top-right, top-left, bottom-left, bottom-right)
+ * Returns exact active crop rectangle + tight FFmpeg `delogo` boxes for every detected competitor logo.
+ */
+async function analyzeNewsReelLayout(videoPath, inW = 1080, inH = 1920) {
+  const fallback = {
+    analyzed: false,
+    hasStaticFrame: false,
+    cropX: 0,
+    cropY: 0,
+    cropW: Math.floor(inW / 2) * 2,
+    cropH: Math.floor(inH / 2) * 2,
+    trimmedBottomChyron: false,
+    detectedLogos: []
+  };
+
+  if (!videoPath || !fs.existsSync(videoPath)) return fallback;
+
+  const tempFiles = [];
+  try {
+    let duration = 0;
+    try {
+      const raw = execSync(
+        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${videoPath}"`,
+        { timeout: 6000 }
+      ).toString().trim();
+      duration = parseFloat(raw) || 0;
+    } catch (_) {}
+
+    if (duration < 0.7) return fallback;
+
+    const timestamps = duration >= 3.0
+      ? [duration * 0.14, duration * 0.48, duration * 0.80]
+      : [0.08, duration * 0.50, Math.max(0.15, duration - 0.12)];
+
+    const genDir = path.join(__dirname, '..', '..', 'public', 'generated');
+    if (!fs.existsSync(genDir)) fs.mkdirSync(genDir, { recursive: true });
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const outJpg = path.join(genDir, `news_scan_${uid}_${i}.jpg`);
+      tempFiles.push(outJpg);
+      const ts = timestamps[i].toFixed(2);
+      execSync(
+        `ffmpeg -y -loglevel error -ss ${ts} -i "${videoPath}" -vframes 1 -vf "scale=180:-2" -q:v 3 "${outJpg}"`,
+        { timeout: 8000 }
+      );
+    }
+
+    if (tempFiles.some(f => !fs.existsSync(f))) return fallback;
+
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const imgs = await Promise.all(tempFiles.map(f => loadImage(f)));
+    const w = imgs[0].width;
+    const h = imgs[0].height;
+    if (w < 40 || h < 40) return fallback;
+
+    const buffers = imgs.map(img => {
+      const c = createCanvas(w, h);
+      const cx = c.getContext('2d');
+      cx.drawImage(img, 0, 0, w, h);
+      return cx.getImageData(0, 0, w, h).data;
+    });
+
+    const [d1, d2, d3] = buffers;
+    const totalPx = w * h;
+    const motion = new Float32Array(totalPx);
+    const bright = new Float32Array(totalPx);
+    const sat = new Float32Array(totalPx);
+    const edge = new Float32Array(totalPx);
+
+    let movingPxTotal = 0;
+    for (let i = 0; i < totalPx; i++) {
+      const p = i * 4;
+      const r1 = d1[p], g1 = d1[p + 1], b1 = d1[p + 2];
+      const r2 = d2[p], g2 = d2[p + 1], b2 = d2[p + 2];
+      const r3 = d3[p], g3 = d3[p + 1], b3 = d3[p + 2];
+
+      const m12 = (Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2)) / 3;
+      const m23 = (Math.abs(r2 - r3) + Math.abs(g2 - g3) + Math.abs(b2 - b3)) / 3;
+      const m13 = (Math.abs(r1 - r3) + Math.abs(g1 - g3) + Math.abs(b1 - b3)) / 3;
+      const m = Math.max(m12, m23, m13);
+      motion[i] = m;
+      if (m > 8.5) movingPxTotal++;
+
+      bright[i] = r2 * 0.299 + g2 * 0.587 + b2 * 0.114;
+      sat[i] = Math.max(r2, g2, b2) - Math.min(r2, g2, b2);
+    }
+
+    const globalMovingFrac = movingPxTotal / totalPx;
+    if (globalMovingFrac < 0.04) {
+      // Static slideshow / still-photo reel: do not motion-crop
+      return fallback;
+    }
+
+    // Spatial edge map on middle frame F2
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        const gx = Math.abs(bright[idx + 1] - bright[idx - 1]);
+        const gy = Math.abs(bright[idx + w] - bright[idx - w]);
+        edge[idx] = (gx + gy) * 0.5;
+      }
+    }
+
+    // 1. Detect Active Moving Vertical Span [y1..y2] (Strips black, white, light-grey, ABP red cards, etc.)
+    const scanXStart = Math.floor(w * 0.12);
+    const scanXEnd = Math.floor(w * 0.88);
+    const scanW = Math.max(1, scanXEnd - scanXStart);
+    const rowActive = new Uint8Array(h);
+
+    for (let y = 0; y < h; y++) {
+      let movCount = 0;
+      let brightSum = 0;
+      for (let x = scanXStart; x < scanXEnd; x++) {
+        const idx = y * w + x;
+        if (motion[idx] > 8.5) movCount++;
+        brightSum += bright[idx];
+      }
+      const movFrac = movCount / scanW;
+      const meanB = brightSum / scanW;
+      if (movFrac >= 0.045 && meanB > 5.0) {
+        rowActive[y] = 1;
+      }
+    }
+
+    // Bridge tiny static gaps inside active video (up to 3.5% height)
+    const maxGap = Math.max(3, Math.floor(h * 0.035));
+    let y = 0;
+    while (y < h) {
+      if (rowActive[y] === 0) {
+        let end = y;
+        while (end < h && rowActive[end] === 0) end++;
+        if (y > 0 && end < h && (end - y) <= maxGap) {
+          for (let k = y; k < end; k++) rowActive[k] = 1;
+        }
+        y = end;
+      } else {
+        y++;
+      }
+    }
+
+    // Find largest contiguous active vertical span
+    let bestY1 = 0, bestY2 = h - 1, bestSpanH = 0;
+    let curStart = -1;
+    for (let row = 0; row <= h; row++) {
+      if (row < h && rowActive[row] === 1) {
+        if (curStart === -1) curStart = row;
+      } else if (curStart !== -1) {
+        const spanH = row - curStart;
+        if (spanH > bestSpanH) {
+          bestSpanH = spanH;
+          bestY1 = curStart;
+          bestY2 = row - 1;
+        }
+        curStart = -1;
+      }
+    }
+
+    if (bestSpanH < h * 0.28) return fallback;
+
+    // 2. Detect Active Moving Horizontal Span [x1..x2] inside [bestY1..bestY2]
+    const colYStart = bestY1 + Math.floor(bestSpanH * 0.08);
+    const colYEnd = bestY2 - Math.floor(bestSpanH * 0.08);
+    const colSampleH = Math.max(1, colYEnd - colYStart);
+    const colActive = new Uint8Array(w);
+
+    for (let x = 0; x < w; x++) {
+      let movCount = 0;
+      let brightSum = 0;
+      for (let ry = colYStart; ry < colYEnd; ry++) {
+        const idx = ry * w + x;
+        if (motion[idx] > 8.5) movCount++;
+        brightSum += bright[idx];
+      }
+      if ((movCount / colSampleH) >= 0.045 && (brightSum / colSampleH) > 6.0) {
+        colActive[x] = 1;
+      }
+    }
+
+    let bestX1 = 0;
+    while (bestX1 < w * 0.28 && colActive[bestX1] === 0) bestX1++;
+    let bestX2 = w - 1;
+    while (bestX2 > w * 0.72 && colActive[bestX2] === 0) bestX2--;
+
+    const hasStaticFrame = bestY1 > h * 0.03 || bestY2 < h * 0.97 || bestX1 > w * 0.03 || bestX2 < w * 0.97;
+
+    // Clean inward trim when an outer static competitor template/border was stripped (removes red/black border edges)
+    if (hasStaticFrame) {
+      const trimX = bestX1 > 2 || bestX2 < w - 3 ? Math.max(2, Math.round(w * 0.018)) : 0;
+      const trimY = bestY1 > 2 || bestY2 < h - 3 ? Math.max(2, Math.round(h * 0.012)) : 0;
+      bestX1 = Math.min(bestX1 + trimX, Math.floor(w * 0.30));
+      bestX2 = Math.max(bestX2 - trimX, Math.floor(w * 0.70));
+      bestY1 = Math.min(bestY1 + trimY, Math.floor(h * 0.45));
+      bestY2 = Math.max(bestY2 - trimY, Math.floor(h * 0.55));
+    }
+
+    // 3. Universal Bottom Static Chyron / News Ticker / Baked Subtitle-Bar Detector
+    const scaleX = inW / w;
+    const scaleY = inH / h;
+    let trimmedBottomChyron = false;
+    const activeWInit = bestX2 - bestX1 + 1;
+    const activeHInit = bestY2 - bestY1 + 1;
+    const activeAspectInit = (activeHInit * scaleY) / Math.max(1, activeWInit * scaleX);
+
+    if (activeAspectInit > 1.12) {
+      const chyronScanTop = bestY1 + Math.floor(activeHInit * 0.66);
+      const chyronRows = [];
+      for (let ry = chyronScanTop; ry <= bestY2; ry++) {
+        let staticGraphicPx = 0;
+        for (let rx = bestX1; rx <= bestX2; rx++) {
+          const idx = ry * w + rx;
+          const isFrozen = motion[idx] < 7.5;
+          const isGraphic = edge[idx] > 22 || (bright[idx] > 215 && sat[idx] < 35) || (sat[idx] > 100 && edge[idx] > 10);
+          if (isFrozen && isGraphic) staticGraphicPx++;
+        }
+        if ((staticGraphicPx / activeWInit) >= 0.13) {
+          chyronRows.push(ry);
+        }
+      }
+      if (chyronRows.length >= Math.max(4, Math.floor(activeHInit * 0.035))) {
+        const earliestChyronY = chyronRows[0];
+        const safeFloorY = bestY1 + Math.floor(activeHInit * 0.65);
+        bestY2 = Math.max(safeFloorY, earliestChyronY - 2);
+        trimmedBottomChyron = true;
+      }
+    }
+
+    const finalAw = Math.max(20, bestX2 - bestX1 + 1);
+    const finalAh = Math.max(20, bestY2 - bestY1 + 1);
+
+    // Map cropped bounds to full-resolution even pixel coordinates
+    let cropX = Math.max(0, Math.floor((bestX1 * scaleX) / 2) * 2);
+    let cropY = Math.max(0, Math.floor((bestY1 * scaleY) / 2) * 2);
+    let cropW = Math.min(inW - cropX, Math.floor((finalAw * scaleX) / 2) * 2);
+    let cropH = Math.min(inH - cropY, Math.floor((finalAh * scaleY) / 2) * 2);
+    cropW = Math.max(2, Math.floor(cropW / 2) * 2);
+    cropH = Math.max(2, Math.floor(cropH / 2) * 2);
+
+    // 4. Universal 4-Corner Static Competitor Logo Bug Detector inside [bestX1..bestX2, bestY1..bestY2]
+    const cornerDefs = [
+      { corner: 'top-right', rx1: bestX1 + Math.floor(finalAw * 0.69), rx2: bestX2, ry1: bestY1, ry2: bestY1 + Math.floor(finalAh * 0.25) },
+      { corner: 'top-left', rx1: bestX1, rx2: bestX1 + Math.floor(finalAw * 0.31), ry1: bestY1, ry2: bestY1 + Math.floor(finalAh * 0.25) },
+      { corner: 'bottom-left', rx1: bestX1, rx2: bestX1 + Math.floor(finalAw * 0.34), ry1: bestY1 + Math.floor(finalAh * 0.76), ry2: bestY2 },
+      { corner: 'bottom-right', rx1: bestX1 + Math.floor(finalAw * 0.66), rx2: bestX2, ry1: bestY1 + Math.floor(finalAh * 0.76), ry2: bestY2 }
+    ];
+
+    const detectedLogos = [];
+    for (const cd of cornerDefs) {
+      const cw = Math.max(1, cd.rx2 - cd.rx1 + 1);
+      const ch = Math.max(1, cd.ry2 - cd.ry1 + 1);
+      const area = cw * ch;
+      let logoPx = 0;
+      let minLx = cd.rx2, maxLx = cd.rx1, minLy = cd.ry2, maxLy = cd.ry1;
+
+      for (let ry = cd.ry1; ry <= cd.ry2; ry++) {
+        for (let rx = cd.rx1; rx <= cd.rx2; rx++) {
+          const idx = ry * w + rx;
+          const isStatic = motion[idx] < 9.5;
+          const isLogoFeature = (edge[idx] > 26) || (sat[idx] > 95 && edge[idx] > 12) || (bright[idx] > 215 && edge[idx] > 14);
+          if (isStatic && isLogoFeature) {
+            logoPx++;
+            if (rx < minLx) minLx = rx;
+            if (rx > maxLx) maxLx = rx;
+            if (ry < minLy) minLy = ry;
+            if (ry > maxLy) maxLy = ry;
+          }
+        }
+      }
+
+      if (logoPx >= 12 && (logoPx / area) >= 0.032) {
+        const padPx = 10;
+        let dx = Math.floor((minLx - bestX1) * scaleX) - padPx;
+        let dy = Math.floor((minLy - bestY1) * scaleY) - padPx;
+        let dw = Math.ceil((maxLx - minLx + 1) * scaleX) + padPx * 2;
+        let dh = Math.ceil((maxLy - minLy + 1) * scaleY) + padPx * 2;
+
+        // Clamp strictly inside [2 .. cropW-4, 2 .. cropH-4] for FFmpeg delogo safety
+        dx = Math.max(2, Math.min(cropW - 28, dx));
+        dy = Math.max(2, Math.min(cropH - 24, dy));
+        dw = Math.max(24, Math.min(cropW - dx - 2, dw));
+        dh = Math.max(20, Math.min(cropH - dy - 2, dh));
+
+        if (dw <= cropW * 0.36 && dh <= cropH * 0.28) {
+          detectedLogos.push({ corner: cd.corner, x: dx, y: dy, w: dw, h: dh });
+        }
+      }
+    }
+
+    return {
+      analyzed: true,
+      hasStaticFrame,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      trimmedBottomChyron,
+      detectedLogos
+    };
+  } catch (err) {
+    console.warn(`[FFmpeg Helper] Universal news layout scan notice: ${err.message}`);
+    return fallback;
+  } finally {
+    for (const f of tempFiles) {
+      if (fs.existsSync(f)) {
+        try { fs.unlinkSync(f); } catch (_) {}
+      }
+    }
+  }
+}
+
+/**
  * Generates the authentic Evolving AI & Cult Information Video-Essay Overlay
  * Solid black 1080x1920 canvas with:
  * - Prominent 92px circular brand avatar + bold page name + verified blue badge + handle
@@ -3922,60 +4237,59 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   let cardW, cardH, cardX, cardY, videoFilter;
 
   if (isNews) {
-    // Dynamic Exact-Ratio ABP News TV Broadcast Layout:
-    // Automatically adapts the red-outlined rounded box to the EXACT aspect ratio of ANY video
-    // (16:9, 1:1, 4:5, 4:3, 9:16, or arbitrary ratio) -> ZERO black bars, razor-sharp defined red border!
+    // Universal Autonomous ABP News TV Broadcast Layout:
+    // Analyzes ANY incoming reel (multi-frame motion + edge/saturation CV) to automatically strip
+    // competitor headers, colored/black templates, bottom chyrons, and 4-corner logos — ZERO hardcoded channel lists!
     let cropPrefix = '';
     let delogoFilter = '';
     let activeW = inW;
     let activeH = inH;
 
     const srcUser = (options.sourceUsername || '').toLowerCase().replace(/^@+/, '');
-    const isCompetitorTvNews = /aajtak|abpnews|abplive|zeenews|ndtv|news18|republic|indiatoday|dainikbhaskar/.test(srcUser) || options.removeSourceLogo === true;
+    const isKnownTvNews = /aajtak|abpnews|abplive|zeenews|ndtv|news18|republic|indiatoday|dainikbhaskar/.test(srcUser);
 
-    if (isVertical) {
+    // 1. Run Universal Multi-Frame Visual Analyzer on EVERY news reel
+    const layout = await analyzeNewsReelLayout(absPath, inW, inH);
+    if (layout.analyzed && (layout.hasStaticFrame || layout.trimmedBottomChyron)) {
+      cropPrefix = `crop=${layout.cropW}:${layout.cropH}:${layout.cropX}:${layout.cropY},`;
+      activeW = layout.cropW;
+      activeH = layout.cropH;
+      console.log(`[FFmpeg Helper] 🧠 [Universal News Analyzer] Isolated clean active video: (${layout.cropX},${layout.cropY}) ${activeW}x${activeH} (StaticFrame=${layout.hasStaticFrame}, ChyronTrimmed=${layout.trimmedBottomChyron}, Logos=${layout.detectedLogos.length})`);
+    } else if (isVertical) {
+      // Fallback for static/short clips: 4-side black border detector
       const bounds = await detectActiveVideoBounds(absPath);
       if (bounds && (bounds.isLetterboxed || bounds.isPillarboxed) && bounds.height > 100) {
-        // Physically strip competitor black letterboxes AND side pillarboxes on all 4 sides
-        let cropX = Math.max(0, Math.floor((bounds.startX || 0) / 2) * 2);
-        let cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
-        let cropW = Math.floor((bounds.width || inW) / 2) * 2;
-        let cropH = Math.floor(bounds.height / 2) * 2;
-
-        // Trim 6px inward if rounded black mask corners exist on competitor reel
-        if (bounds.isPillarboxed && cropW > 200 && cropH > 200) {
-          cropX += 4;
-          cropY += 8;
-          cropW = Math.floor((cropW - 8) / 2) * 2;
-          cropH = Math.floor((cropH - 16) / 2) * 2;
-        }
-
-        // For tall TV news broadcast reels (e.g. Aaj Tak / Zee / ABP) that bake a competitor lower-third
-        // logo & duplicate subtitle into the bottom ~32%, crop cleanly above the competitor chyron
-        if (isCompetitorTvNews && (cropH / cropW) > 1.25) {
-          cropH = Math.floor((cropH * 0.68) / 2) * 2;
-          console.log(`[FFmpeg Helper] ✂️ [News Broadcast] Trimmed competitor bottom chyron/watermark band -> Active ${cropW}x${cropH}`);
-        }
-
+        const cropX = Math.max(0, Math.floor((bounds.startX || 0) / 2) * 2);
+        const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
+        const cropW = Math.floor((bounds.width || inW) / 2) * 2;
+        const cropH = Math.floor(bounds.height / 2) * 2;
         cropPrefix = `crop=${cropW}:${cropH}:${cropX}:${cropY},`;
         activeW = cropW;
         activeH = cropH;
-        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active bounds: (${cropX},${cropY}) ${cropW}x${cropH}`);
-      } else if (isCompetitorTvNews && (inH / inW) > 1.25) {
-        const cropH = Math.floor((inH * 0.72) / 2) * 2;
-        cropPrefix = `crop=in_w:${cropH}:0:0,`;
-        activeH = cropH;
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped 4-side black bounds: (${cropX},${cropY}) ${cropW}x${cropH}`);
       }
     }
 
-    // Smoothly erase top-right TV channel corner bug (e.g. Aaj Tak / ABP / Zee) via FFmpeg delogo + replace with our channel bug
-    if (isCompetitorTvNews && options.removeSourceLogo !== false) {
-      const dlX = Math.max(2, Math.floor(activeW * 0.72));
-      const dlY = Math.max(2, Math.floor(activeH * 0.02));
-      const dlW = Math.min(activeW - dlX - 2, Math.floor(activeW * 0.26));
-      const dlH = Math.min(activeH - dlY - 2, Math.floor(activeH * 0.22));
-      if (dlW > 20 && dlH > 20) {
-        delogoFilter = `delogo=x=${dlX}:y=${dlY}:w=${dlW}:h=${dlH},`;
+    // 2. Universal Multi-Corner Competitor Logo Removal via FFmpeg `delogo`
+    if (options.removeSourceLogo !== false) {
+      const logosToErase = [...(layout.detectedLogos || [])];
+
+      // Safety fallback if video was too short for multi-frame scan on a known TV news channel
+      if (!layout.analyzed && isKnownTvNews && !logosToErase.some(l => l.corner === 'top-right')) {
+        const dlX = Math.max(2, Math.floor(activeW * 0.72));
+        const dlY = Math.max(2, Math.floor(activeH * 0.02));
+        const dlW = Math.min(activeW - dlX - 2, Math.floor(activeW * 0.26));
+        const dlH = Math.min(activeH - dlY - 2, Math.floor(activeH * 0.22));
+        if (dlW > 20 && dlH > 20) {
+          logosToErase.push({ corner: 'top-right', x: dlX, y: dlY, w: dlW, h: dlH });
+        }
+      }
+
+      if (logosToErase.length > 0) {
+        delogoFilter = logosToErase
+          .map(l => `delogo=x=${l.x}:y=${l.y}:w=${l.w}:h=${l.h}`)
+          .join(',') + ',';
+        console.log(`[FFmpeg Helper] 🛡️ [Universal News Analyzer] Erasing ${logosToErase.length} detected competitor corner logo(s): ${logosToErase.map(l => `${l.corner}[${l.w}x${l.h}]`).join(', ')}`);
       }
     }
 
@@ -3990,7 +4304,8 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
       bannerY: newsGeom.bannerY,
       bannerH: newsGeom.bannerH,
       logoCenterY: newsGeom.logoCenterY,
-      showCornerChannelBug: Boolean(isCompetitorTvNews && options.removeSourceLogo !== false)
+      // Always place our crisp top-right channel bug on News Broadcast videos so our identity owns the corner
+      showCornerChannelBug: options.showCornerChannelBug !== undefined ? options.showCornerChannelBug : true
     };
 
     // Scale video directly to exact cutout dimensions (ZERO black bars!) and composite sharp red-bordered ABP overlay
@@ -4560,6 +4875,7 @@ module.exports = {
   computeNewsVideoFitGeometry,
   isLetterboxedReel,
   detectActiveVideoBounds,
+  analyzeNewsReelLayout,
   parseHeadlineTokens,
   wrapTokens,
   prepareVideoForFeedCard,
