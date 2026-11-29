@@ -38,5 +38,15 @@
     "page_type": "ai_influencer",
     "influencer_profile_id": "cherry",
     "is_ai_influencer": 1
+  },
+  {
+    "id": "6",
+    "slug": "news",
+    "name": "Dainik News 24",
+    "handle": "@dainik_news24",
+    "icon": "📰",
+    "template_preset": "news_broadcast",
+    "brand_theme": "news_broadcast",
+    "niche": "news"
   }
 ]

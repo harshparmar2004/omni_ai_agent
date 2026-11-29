@@ -19,8 +19,8 @@ try {
  * Supports: 'clubbing' (Cyber/Party HUD), 'movies' (Cinematic Gold), 'video_essay' (Editorial Lime), 'gta6' (Vice City Card)
  */
 function resolvePageTheme(pageOrHandle, explicitTheme = null) {
-  if (explicitTheme && ['cherry', 'clubbing', 'movies', 'video_essay', 'gta6', 'minimal'].includes(explicitTheme)) {
-    return explicitTheme;
+  if (explicitTheme && ['cherry', 'clubbing', 'movies', 'video_essay', 'news_broadcast', 'news', 'gta6', 'minimal'].includes(explicitTheme)) {
+    return explicitTheme === 'news' ? 'news_broadcast' : explicitTheme;
   }
 
   const page = (typeof pageOrHandle === 'object' && pageOrHandle !== null) ? pageOrHandle : {};
@@ -76,7 +76,18 @@ function resolvePageTheme(pageOrHandle, explicitTheme = null) {
     return 'video_essay';
   }
 
-  // 4. Gaming / GTA 6 Theme
+  // 4. News / Broadcast / Dainik Bhaskar Theme (e.g. Dainik News 24, Breaking News, Speeches)
+  if (
+    explicitTheme === 'news_broadcast' || explicitTheme === 'news' ||
+    preset === 'news_broadcast' || preset === 'news' || preset === 'breaking_news' || preset === 'broadcast' ||
+    slug === 'news' || handle.includes('news') || handle.includes('dainik') ||
+    combined.includes('news') || combined.includes('dainik') || combined.includes('breaking') ||
+    combined.includes('bulletin') || combined.includes('samachar')
+  ) {
+    return 'news_broadcast';
+  }
+
+  // 5. Gaming / GTA 6 Theme
   if (combined.includes('gta') || combined.includes('game') || combined.includes('vice_city') || preset === 'minimal_card') {
     return 'gta6';
   }
@@ -2624,9 +2635,440 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
 }
 
 /**
+ * Generates Dedicated Dainik Bhaskar Style Broadcast News Frame Overlay
+ * Features:
+ * - 1080x1920 broadcast canvas with deep obsidian backdrop and ambient crimson studio spotlight
+ * - Centered cutout for speeches & press conferences with 3px crimson studio border and gold registration L-brackets
+ * - Live Breaking News indicator pill: [ 🔴 BREAKING NEWS • SPECIAL REPORT ]
+ * - Channel Header: Dainik News 24 brand avatar, gold/crimson dual rings, channel name, Instagram verified blue checkmark, @handle
+ * - Impactful Headline with Golden-Yellow (#FFD700) keyword accents & dynamic single-line/anti-orphan typography
+ * - Bottom broadcast lower-third ticker ribbon (Dainik Bhaskar style) with [LIVE 24×7] gold pill & ground report ticker
+ */
+async function generateNewsBroadcastOverlay(handle, options = {}) {
+  const cleanHandle = (handle || options.page?.handle || 'dainik_news24').replace(/^@+/, '');
+  const rawPageName = (options.pageName || options.page?.name || 'Dainik News 24').trim();
+  const pageName = rawPageName.replace(/^@+/, '');
+
+  let rawHookCandidate = (options.hookHeadline || options.headline || '').trim();
+  try {
+    const { isCompetitorAccountName } = require('../core/videoVisionService');
+    if (!rawHookCandidate || isCompetitorAccountName(rawHookCandidate.replace(/\*\*/g, '')) || rawHookCandidate.split(/\s+/).length < 3) {
+      rawHookCandidate = 'Major National Leadership Announcement & Breaking Policy Briefing';
+    }
+  } catch (_) {
+    if (!rawHookCandidate || rawHookCandidate.split(/\s+/).length < 3) {
+      rawHookCandidate = 'Major National Leadership Announcement & Breaking Policy Briefing';
+    }
+  }
+  const hookHeadline = rawHookCandidate;
+  const {
+    cardX = 0,
+    cardY = 540,
+    cardW = 1080,
+    cardH = 880
+  } = options;
+
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const width = 1080;
+  const height = 1920;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+
+  // 1. Deep Obsidian Studio Backdrop (#0B0608 to #14080B)
+  ctx.fillStyle = '#0B0608';
+  ctx.fillRect(0, 0, width, height);
+
+  // 2. Ambient Studio Glow & Vignette (Crimson Broadcast Aesthetics)
+  const topSpot = ctx.createRadialGradient(width / 2, 280, 50, width / 2, 280, 560);
+  topSpot.addColorStop(0, 'rgba(210, 24, 38, 0.28)');
+  topSpot.addColorStop(0.5, 'rgba(150, 15, 25, 0.14)');
+  topSpot.addColorStop(1, 'rgba(11, 6, 8, 0)');
+  ctx.fillStyle = topSpot;
+  ctx.fillRect(0, 0, width, 750);
+
+  const bottomSpot = ctx.createRadialGradient(width / 2, 1650, 40, width / 2, 1650, 500);
+  bottomSpot.addColorStop(0, 'rgba(218, 165, 32, 0.16)');
+  bottomSpot.addColorStop(0.6, 'rgba(180, 20, 30, 0.08)');
+  bottomSpot.addColorStop(1, 'rgba(11, 6, 8, 0)');
+  ctx.fillStyle = bottomSpot;
+  ctx.fillRect(0, 1400, width, 520);
+
+  // Broadcast Studio Horizontal Line Accents
+  ctx.save();
+  ctx.strokeStyle = 'rgba(210, 24, 38, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(40, 85);
+  ctx.lineTo(width - 40, 85);
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. Clear Video Cutout where the speech/event video plays
+  ctx.clearRect(cardX, cardY, cardW, cardH);
+
+  // 4. Broadcast Framing around Video Cutout
+  ctx.save();
+  ctx.strokeStyle = '#C41424';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+  // Golden Camera Viewfinder Registration Corner Brackets
+  const bracketLen = 36;
+  const bracketThick = 4;
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = bracketThick;
+  ctx.lineCap = 'square';
+
+  // Top-Left
+  ctx.beginPath();
+  ctx.moveTo(cardX + bracketLen, cardY);
+  ctx.lineTo(cardX, cardY);
+  ctx.lineTo(cardX, cardY + bracketLen);
+  ctx.stroke();
+
+  // Top-Right
+  ctx.beginPath();
+  ctx.moveTo(cardX + cardW - bracketLen, cardY);
+  ctx.lineTo(cardX + cardW, cardY);
+  ctx.lineTo(cardX + cardW, cardY + bracketLen);
+  ctx.stroke();
+
+  // Bottom-Left
+  ctx.beginPath();
+  ctx.moveTo(cardX, cardY + cardH - bracketLen);
+  ctx.lineTo(cardX, cardY + cardH);
+  ctx.lineTo(cardX + bracketLen, cardY + cardH);
+  ctx.stroke();
+
+  // Bottom-Right
+  ctx.beginPath();
+  ctx.moveTo(cardX + cardW - bracketLen, cardY + cardH);
+  ctx.lineTo(cardX + cardW, cardY + cardH);
+  ctx.lineTo(cardX + cardW, cardY + cardH - bracketLen);
+  ctx.stroke();
+  ctx.restore();
+
+  // 5. LIVE BREAKING NEWS PILL (Top Center, Y = 100)
+  const pillW = 440;
+  const pillH = 40;
+  const pillX = Math.round((width - pillW) / 2);
+  const pillY = 104;
+  const pillRadius = 20;
+
+  ctx.save();
+  const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX + pillW, pillY);
+  pillGrad.addColorStop(0, '#B30E1C');
+  pillGrad.addColorStop(0.5, '#D41829');
+  pillGrad.addColorStop(1, '#8C0814');
+  ctx.fillStyle = pillGrad;
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, pillH, pillRadius);
+  ctx.fill();
+
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Pulsing Live Indicator Dot
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(pillX + 24, pillY + pillH / 2, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FF1A1A';
+  ctx.beginPath();
+  ctx.arc(pillX + 24, pillY + pillH / 2, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Pill Text
+  ctx.font = '800 17px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BREAKING NEWS • SPECIAL REPORT', pillX + 40, pillY + pillH / 2);
+  ctx.restore();
+
+  // 6. CHANNEL HEADER ROW (Avatar + Name + Verified Badge + Handle)
+  const avatarSize = 88;
+  const headerTopY = 164;
+
+  const brandingDir = path.join(__dirname, '..', '..', 'public', 'branding');
+  const candidateAvatarPaths = [
+    options.avatarPath,
+    options.page?.avatar_path,
+    options.page?.brand_logo_path,
+    path.join(brandingDir, `${cleanHandle}_avatar.png`),
+    path.join(brandingDir, `${cleanHandle}_avatar.jpg`),
+    path.join(brandingDir, 'dainik_news24_avatar.png'),
+    path.join(brandingDir, 'news_avatar.png'),
+    path.join(brandingDir, 'cult_avatar.png')
+  ].filter(Boolean);
+
+  const existingAvatarPath = candidateAvatarPaths.find(p => fs.existsSync(p));
+  const rawHandle = options.page?.handle || cleanHandle;
+  const displayHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle.replace(/^@+/, '')}`;
+
+  ctx.font = 'bold 34px "Segoe UI", Roboto, Arial, sans-serif';
+  const nameW = ctx.measureText(pageName).width;
+  const badgeSize = 26;
+  const gap = 16;
+  const totalHeaderW = avatarSize + gap + nameW + 12 + badgeSize;
+  const headerStartX = Math.round((width - totalHeaderW) / 2);
+
+  const avatarX = headerStartX;
+  const avatarY = headerTopY;
+  const avatarCenterX = avatarX + avatarSize / 2;
+  const avatarCenterY = avatarY + avatarSize / 2;
+
+  // Avatar Backdrop
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2, 0, Math.PI * 2);
+  ctx.fillStyle = '#1A0508';
+  ctx.fill();
+  ctx.restore();
+
+  // Dual Rings: Outer Gold + Inner Crimson
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2 + 3, 0, Math.PI * 2);
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2 + 1, 0, Math.PI * 2);
+  ctx.strokeStyle = '#D21826';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // Render Avatar image or initials
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2, 0, Math.PI * 2);
+  ctx.clip();
+  let avatarLoaded = false;
+  if (existingAvatarPath) {
+    try {
+      const avatarImg = await loadImage(existingAvatarPath);
+      ctx.drawImage(avatarImg, avatarX, avatarY, avatarSize, avatarSize);
+      avatarLoaded = true;
+    } catch (_) {}
+  }
+  if (!avatarLoaded) {
+    ctx.fillStyle = '#8B0000';
+    ctx.fillRect(avatarX, avatarY, avatarSize, avatarSize);
+    ctx.font = '900 36px "Segoe UI", Roboto, Arial, sans-serif';
+    ctx.fillStyle = '#FFD700';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('DN', avatarCenterX, avatarCenterY);
+  }
+  ctx.restore();
+
+  // Channel Name + Verified Badge
+  const textStartX = avatarX + avatarSize + gap;
+  ctx.save();
+  ctx.font = 'bold 34px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(pageName, textStartX, avatarCenterY - 14);
+
+  drawVerifiedBadge(ctx, textStartX + nameW + 10, avatarCenterY - 26, badgeSize);
+
+  // Handle + Broadcast badge
+  ctx.font = '600 23px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillStyle = '#FFD700';
+  ctx.fillText(displayHandle, textStartX, avatarCenterY + 20);
+
+  ctx.font = 'bold 15px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillStyle = '#E5E7EB';
+  const handleW = ctx.measureText(displayHandle).width;
+  ctx.fillText('• 24×7 NATIONAL DESK', textStartX + handleW + 10, avatarCenterY + 20);
+  ctx.restore();
+
+  // 7. EDITORIAL NEWS HEADLINE (With Gold Highlighting)
+  const maxTextWidth = 960;
+  const cleanHeadline = (hookHeadline || 'Major National Leadership Announcement & Breaking Policy Briefing')
+    .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1FA70}-\u{1FAFF}]/gu, '')
+    .replace(/\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^["'“”\s]+/, '')
+    .replace(/["'“”\s]+$/, '')
+    .trim();
+
+  const tokens = parseHeadlineTokens(cleanHeadline);
+
+  // Dynamic Single-Line Priority Scaling & Balanced Anti-Orphan Layout
+  let fontSize = 52;
+  let lines = null;
+
+  for (let candidateFs = 52; candidateFs >= 38; candidateFs -= 2) {
+    ctx.font = `800 ${candidateFs}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+    const spaceWidth = ctx.measureText(' ').width;
+    let singleLineWidth = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      singleLineWidth += ctx.measureText(tokens[i].text).width + (i > 0 ? spaceWidth : 0);
+    }
+    if (singleLineWidth <= maxTextWidth) {
+      fontSize = candidateFs;
+      lines = [tokens];
+      break;
+    }
+  }
+
+  if (!lines) {
+    const wordsCount = tokens.length;
+    if (cleanHeadline.length > 85 || wordsCount > 17) {
+      fontSize = 40;
+    } else if (cleanHeadline.length > 70 || wordsCount > 14) {
+      fontSize = 44;
+    } else {
+      fontSize = 46;
+    }
+    ctx.font = `800 ${fontSize}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+    lines = wrapTokens(ctx, tokens, maxTextWidth);
+  }
+
+  const lineHeight = Math.round(fontSize * 1.24);
+  const totalTextHeight = lines.length * lineHeight;
+  const spaceAboveVideo = 24;
+
+  let headlineY;
+  if (options.headlineY !== undefined) {
+    headlineY = options.headlineY;
+  } else {
+    headlineY = Math.max(headerTopY + avatarSize + 16, cardY - spaceAboveVideo - totalTextHeight);
+  }
+
+  // Draw Headline Tokens
+  const highlightColor = options.highlightColor || '#FFD700'; // Radiant Dainik Gold
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+  ctx.textBaseline = 'top';
+  const spaceWidth = ctx.measureText(' ').width;
+
+  lines.forEach((lineTokens, lineIdx) => {
+    let lineWidth = 0;
+    for (let i = 0; i < lineTokens.length; i++) {
+      lineWidth += ctx.measureText(lineTokens[i].text).width + (i > 0 ? spaceWidth : 0);
+    }
+    let currentX = Math.round((width - lineWidth) / 2);
+    const currentY = headlineY + (lineIdx * lineHeight);
+
+    for (const token of lineTokens) {
+      if (token.highlight) {
+        ctx.save();
+        ctx.fillStyle = highlightColor;
+        ctx.shadowColor = 'rgba(255, 215, 0, 0.50)';
+        ctx.shadowBlur = 10;
+        ctx.fillText(token.text, currentX, currentY);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(token.text, currentX, currentY);
+      }
+      currentX += ctx.measureText(token.text).width + spaceWidth;
+    }
+  });
+  ctx.restore();
+
+  // 8. LOWER-THIRD BROADCAST TICKER RIBBON (Dainik Bhaskar Style)
+  const tickerY = Math.min(1600, cardY + cardH + 28);
+  const tickerH = 64;
+
+  ctx.save();
+  // Main Crimson Ticker Bar
+  const tickerGrad = ctx.createLinearGradient(0, tickerY, width, tickerY);
+  tickerGrad.addColorStop(0, '#850A14');
+  tickerGrad.addColorStop(0.3, '#A81320');
+  tickerGrad.addColorStop(0.7, '#A81320');
+  tickerGrad.addColorStop(1, '#66050C');
+  ctx.fillStyle = tickerGrad;
+  ctx.fillRect(0, tickerY, width, tickerH);
+
+  // Top & Bottom Gold Borders
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, tickerY);
+  ctx.lineTo(width, tickerY);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(0, tickerY + tickerH);
+  ctx.lineTo(width, tickerY + tickerH);
+  ctx.stroke();
+
+  // Left Tag: [ 🔴 LIVE ]
+  const tagW = 140;
+  ctx.fillStyle = '#FFD700';
+  ctx.fillRect(0, tickerY, tagW, tickerH);
+
+  ctx.fillStyle = '#110204';
+  ctx.font = '900 20px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('🔴 LIVE', tagW / 2, tickerY + tickerH / 2);
+
+  // Ticker Content Text
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 21px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('DAINIK NEWS 24 • 24X7 VERIFIED BROADCAST • SPEECH ARCHIVE • GROUND REPORT', tagW + 28, tickerY + tickerH / 2);
+  ctx.restore();
+
+  // 9. Follow CTA Footer Line
+  const ctaY = tickerY + tickerH + 34;
+  ctx.save();
+  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const ctaPrefix = 'Follow ';
+  const ctaHandle = displayHandle;
+  const ctaSuffix = ' for 24x7 Breaking News & Official Speeches';
+
+  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  const prefixW = ctx.measureText(ctaPrefix).width;
+  ctx.font = 'bold 22px "Segoe UI", Roboto, Arial, sans-serif';
+  const ctaHandleW = ctx.measureText(ctaHandle).width;
+  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  const suffixW = ctx.measureText(ctaSuffix).width;
+  const totalCtaW = prefixW + ctaHandleW + suffixW;
+
+  let curCtaX = Math.round((width - totalCtaW) / 2);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#D1D5DB';
+  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillText(ctaPrefix, curCtaX, ctaY);
+  curCtaX += prefixW;
+
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 22px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillText(ctaHandle, curCtaX, ctaY);
+  curCtaX += ctaHandleW;
+
+  ctx.fillStyle = '#D1D5DB';
+  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.fillText(ctaSuffix, curCtaX, ctaY);
+  ctx.restore();
+
+  const publicDir = path.join(__dirname, '..', '..', 'public');
+  const genDir = path.join(publicDir, 'generated');
+  if (!fs.existsSync(genDir)) fs.mkdirSync(genDir, { recursive: true });
+
+  const overlayPath = path.join(genDir, `feed_frame_overlay_${cleanHandle || 'dainik_news24'}.png`);
+  fs.writeFileSync(overlayPath, canvas.toBuffer('image/png'));
+  return overlayPath;
+}
+
+/**
  * Generates Feed Reel Frame Template Overlay
  * Supports adaptive geometry: 9:16 vertical full screen, 16:9 landscape, 1:1 square.
- * Theme-aware: 'movies' (cinematic gold/amber/crimson) vs 'gta6' (Vice City neon cyan/pink) vs 'clubbing' (Cyberpunk HUD) vs 'evolving_ai' (Minimalist Video-Essay).
+ * Theme-aware: 'movies' (cinematic gold/amber/crimson) vs 'gta6' (Vice City neon cyan/pink) vs 'clubbing' (Cyberpunk HUD) vs 'evolving_ai' (Minimalist Video-Essay) vs 'news_broadcast' (Dainik Bhaskar News).
  */
 async function generateFeedPostOverlay(handle, options = {}) {
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
@@ -2645,10 +3087,14 @@ async function generateFeedPostOverlay(handle, options = {}) {
   } = options;
 
   const theme = resolvePageTheme(options.page || cleanHandle, options.theme);
+  const isNews = theme === 'news_broadcast';
   const isClubbing = theme === 'clubbing';
   const isMovie = theme === 'movies';
-  const isVideoEssay = (options.showHeadline === true) || theme === 'video_essay';
+  const isVideoEssay = (options.showHeadline === true && !isNews) || theme === 'video_essay';
 
+  if (isNews) {
+    return await generateNewsBroadcastOverlay(cleanHandle, options);
+  }
   if (isClubbing) {
     return await generateClubbingCyberOverlay(cleanHandle, options);
   }
@@ -3327,13 +3773,73 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   const aspect = inW / inH;
   const isVertical = aspect <= 0.65; // ~9:16 vertical
   const theme = resolvePageTheme(options.page || handle, options.theme);
+  const isNews = theme === 'news_broadcast';
   const isClubbing = theme === 'clubbing';
   const isMovie = theme === 'movies';
   const isVideoEssay = theme === 'video_essay';
 
   let cardW, cardH, cardX, cardY, videoFilter;
 
-  if (isVideoEssay) {
+  if (isNews) {
+    // Dainik News 24 Broadcast Layout for Speeches & News:
+    if (isVertical) {
+      const bounds = await detectActiveVideoBounds(absPath);
+      if (bounds && bounds.isLetterboxed && bounds.height > 100) {
+        // Automatically crop out competitor header / logo / letterbox
+        const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
+        const cropH = Math.floor(bounds.height / 2) * 2;
+        const activeAspect = inW / cropH;
+
+        cardW = 1080;
+        cardH = Math.round(cardW / activeAspect);
+        if (cardH > 980) cardH = 980;
+        cardH = Math.floor(cardH / 2) * 2;
+        cardX = 0;
+        cardY = Math.max(480, Math.round((1920 - cardH) / 2));
+
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active speech video bounds: Y=${cropY} H=${cropH} -> Framed to ${cardW}x${cardH} at Y=${cardY}`);
+        videoFilter = [
+          `[0:v]crop=in_w:${cropH}:0:${cropY},scale=${cardW}:${cardH},pad=1080:1920:0:${cardY}:color=black[v1]`,
+          '[v1][1:v]overlay=0:0[outv]'
+        ].join(';');
+      } else {
+        // Raw full vertical speech video: framed into centered broadcast card
+        cardW = 1080;
+        cardH = 880;
+        cardX = 0;
+        cardY = 540;
+
+        videoFilter = [
+          `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
+          '[v1][1:v]overlay=0:0[outv]'
+        ].join(';');
+      }
+    } else if (aspect >= 1.3) {
+      // 16:9 Landscape Speech/Briefing: centered video card with dark studio background
+      cardW = 1080;
+      cardH = Math.round(cardW / aspect);
+      cardH = Math.floor(cardH / 2) * 2;
+      cardX = 0;
+      cardY = Math.round((1920 - cardH) / 2);
+
+      videoFilter = [
+        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
+        '[v1][1:v]overlay=0:0[outv]'
+      ].join(';');
+    } else {
+      // 1:1 or 4:5
+      cardW = 1080;
+      cardH = Math.min(1000, Math.round(cardW / aspect));
+      cardH = Math.floor(cardH / 2) * 2;
+      cardX = 0;
+      cardY = Math.max(480, Math.round((1920 - cardH) / 2));
+
+      videoFilter = [
+        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
+        '[v1][1:v]overlay=0:0[outv]'
+      ].join(';');
+    }
+  } else if (isVideoEssay) {
     // Evolving AI & Cult Information Minimalist Center Layout:
     if (isVertical) {
       const bounds = await detectActiveVideoBounds(absPath);
@@ -3517,7 +4023,7 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
     }
   }
 
-  // For Video-Essay (Cult Information), guarantee on-screen headline OCR from reel if not already provided
+  // For Video-Essay (Cult Information) and News Broadcast (Dainik News 24), guarantee on-screen headline OCR from reel if not already provided
   let isInvalidHook = !options.hookHeadline || options.hookHeadline.includes('The next generation of AI is evolving') || options.hookHeadline.includes('The shocking untold truth');
   try {
     const { isCompetitorAccountName } = require('../core/videoVisionService');
@@ -3526,7 +4032,7 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
     }
   } catch (_) {}
 
-  if (isVideoEssay && isInvalidHook) {
+  if ((isVideoEssay || isNews) && isInvalidHook) {
     try {
       const { detectOnScreenHeadline, isCompetitorAccountName } = require('../core/videoVisionService');
       const visionRes = await detectOnScreenHeadline(absPath);
@@ -3544,7 +4050,7 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   const base = path.basename(absPath, ext);
   const framedOutput = path.join(dir, `${base}_feed_framed.mp4`);
 
-  const themeName = isClubbing ? 'Clubbing Cult Neon Green' : (isMovie ? 'Cinematic Movie' : (isVideoEssay ? 'Cult Information Video-Essay' : 'GTA 6 Vice City'));
+  const themeName = isNews ? 'Dainik News Broadcast' : (isClubbing ? 'Clubbing Cult Neon Green' : (isMovie ? 'Cinematic Movie' : (isVideoEssay ? 'Cult Information Video-Essay' : 'GTA 6 Vice City')));
   console.log(`[FFmpeg Helper] 🎨 Composing ${themeName} Framed Feed Reel for @${handle} (${isVertical ? '9:16 Full Immersion' : `${inW}x${inH} Adaptive`} ${cardW}x${cardH})...`);
 
   // Clean original audio preservation & normalization (preserves authentic original video audio)
@@ -3577,7 +4083,7 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
     const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'inherit'] });
     proc.on('close', (code) => {
       if (code === 0 && fs.existsSync(framedOutput)) {
-        console.log(`[FFmpeg Helper] ✅ ${isClubbing ? 'Clubbing Cult' : (isMovie ? 'Cinematic Movie' : (isVideoEssay ? 'Cult Information' : 'GTA 6'))} Framed Feed Reel generated: ${framedOutput}`);
+        console.log(`[FFmpeg Helper] ✅ ${isNews ? 'Dainik News Broadcast' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Cinematic Movie' : (isVideoEssay ? 'Cult Information' : 'GTA 6')))} Framed Feed Reel generated: ${framedOutput}`);
         resolve(framedOutput);
       } else {
         console.warn(`[FFmpeg Helper] ⚠️ Feed frame FFmpeg exited with code ${code}, falling back to original media`);
@@ -3891,6 +4397,7 @@ module.exports = {
   generateFeedPostOverlay,
   generateClubbingCyberOverlay,
   generateEvolvingAiOverlay,
+  generateNewsBroadcastOverlay,
   isLetterboxedReel,
   detectActiveVideoBounds,
   parseHeadlineTokens,

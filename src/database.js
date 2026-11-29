@@ -437,6 +437,43 @@ function initV7Schema(db) {
   } catch (e) {
     console.warn('[Database] Notice initializing cherry page:', e.message);
   }
+
+  // Seed/Ensure Dainik News 24 Page
+  try {
+    const existingNewsPage = db.prepare('SELECT id FROM pages WHERE slug = ?').get('news');
+    if (!existingNewsPage) {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO pages (
+          slug, name, handle, ig_user_id, access_token, caption_template,
+          default_hashtags, attribution_enabled, watermark_enabled, post_mode,
+          posts_per_cycle, daily_quota, min_spacing_minutes, is_active,
+          page_type, niche, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'news',
+        'Dainik News 24',
+        '@dainik_news24',
+        'PENDING_NEWS_IG_USER_ID',
+        'PENDING_NEWS_ACCESS_TOKEN',
+        '{caption}\n\n{hashtags}',
+        '#news #breakingnews #latestnews #india #updates #dailynews #dainiknews #explore',
+        0,
+        0,
+        'auto',
+        1,
+        12,
+        45,
+        1,
+        'news',
+        'news_broadcast',
+        now,
+        now
+      );
+    }
+  } catch (e) {
+    console.warn('[Database] Notice initializing news page:', e.message);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────

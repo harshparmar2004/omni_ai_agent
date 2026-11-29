@@ -117,41 +117,55 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
                        page.template_preset === 'video_essay' || page.brand_theme === 'electric_lime' ||
                        page.id === 4 || String(page.id) === '4';
 
-  const defaultHandle = isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007'));
+  const isNews = (page.slug && /news|breaking|bulletin|samachar|dainik/i.test(page.slug)) ||
+                 (page.handle && /news|breaking|bulletin|samachar|dainik/i.test(page.handle)) ||
+                 (page.name && /news|breaking|bulletin|samachar|dainik/i.test(page.name)) ||
+                 page.id === 6 || String(page.id) === '6' ||
+                 page.template_preset === 'news_broadcast' || page.brand_theme === 'news_broadcast' ||
+                 page.template_preset === 'news';
+
+  const defaultHandle = isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007')));
   const handle = page.handle || `@${page.slug || defaultHandle}`;
-  const pageName = page.name || (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6')));
-  const followCta = isClubbing
-    ? `🪩 Follow ${handle} for the wildest club sets, concert moments & festival drops!`
-    : (isMovie
-      ? `🍿 Follow ${handle} for daily movie & series recommendations!`
-      : (isVideoEssay
-        ? `🔔 Follow ${handle} for daily high-impact breakdowns & updates!`
-        : `🔥 Follow ${handle} for daily ${pageName} leaks, map secrets & official news!`));
+  const pageName = page.name || (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6'))));
+  const followCta = isNews
+    ? `📰 Follow ${handle} for 24x7 verified breaking news, official speeches & ground reports!`
+    : (isClubbing
+      ? `🪩 Follow ${handle} for the wildest club sets, concert moments & festival drops!`
+      : (isMovie
+        ? `🍿 Follow ${handle} for daily movie & series recommendations!`
+        : (isVideoEssay
+          ? `🔔 Follow ${handle} for daily high-impact breakdowns & updates!`
+          : `🔥 Follow ${handle} for daily ${pageName} leaks, map secrets & official news!`)));
 
   // Dynamic interactive prompt to trigger comments, saves, and shares (high algorithmic weighting)
   const promptIdx = Math.abs(simpleHash(bodyWithoutHashtags || 'default')) % ENGAGEMENT_PROMPTS.length;
-  const engagementPrompt = isClubbing
-    ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
-    : (isMovie
-      ? "💬 What's your thoughts on this? Drop your reaction below 👇"
-      : (isVideoEssay
-        ? "💬 Will this change everything, or is it overhyped? Drop your thoughts below 👇"
-        : ENGAGEMENT_PROMPTS[promptIdx]));
-  const saveShareCta = isClubbing
-    ? "💾 Save this reel & send to your party crew! 🔊"
-    : (isMovie
-      ? "💾 Save this reel so you don't lose it!"
-      : (isVideoEssay
-        ? "💾 Save this reel & share with someone who needs to see this! 🚀"
-        : '💾 Save & share this reel with a friend who is waiting for GTA 6!'));
+  const engagementPrompt = isNews
+    ? "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇"
+    : (isClubbing
+      ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
+      : (isMovie
+        ? "💬 What's your thoughts on this? Drop your reaction below 👇"
+        : (isVideoEssay
+          ? "💬 Will this change everything, or is it overhyped? Drop your thoughts below 👇"
+          : ENGAGEMENT_PROMPTS[promptIdx])));
+  const saveShareCta = isNews
+    ? "📢 Share this update with your network to keep everyone informed! 🔔"
+    : (isClubbing
+      ? "💾 Save this reel & send to your party crew! 🔊"
+      : (isMovie
+        ? "💾 Save this reel so you don't lose it!"
+        : (isVideoEssay
+          ? "💾 Save this reel & share with someone who needs to see this! 🚀"
+          : '💾 Save & share this reel with a friend who is waiting for GTA 6!')));
 
   // Collect and deduplicate hashtags (Meta Reels Algorithm: 4-5 hyper-relevant tags)
   const originalTags = extractHashtags(rawCaption);
   const defaultClubbingTags = '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult';
   const defaultMovieTags = '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies';
   const defaultCultTags = '#cultinformation #information #culture #knowledge #curation #mustknow #explore';
+  const defaultNewsTags = '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs #speechnews';
   const defaultGtaTags = '#gta6 #gtavi #rockstargames #vicecity #gta6leaks';
-  const fallbackTags = isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags));
+  const fallbackTags = isNews ? defaultNewsTags : (isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags)));
   const defaultTags = extractHashtags(page.default_hashtags || fallbackTags);
 
   const tagSet = new Set();
@@ -216,7 +230,15 @@ async function buildAiCaptionDetails({ rawCaption = '', sourceUsername = '', pag
       page.theme === 'evolving_ai' ||
       (page.name && page.name.toLowerCase().includes('cult'))
     );
-    if (isVideoEssay && !fallbackHook) {
+    const isNews = page && (
+      page.slug === 'news' ||
+      page.handle?.includes('news') ||
+      page.handle?.includes('dainik') ||
+      page.template_preset === 'news_broadcast' ||
+      page.brand_theme === 'news_broadcast' ||
+      (page.name && /news|dainik|breaking/i.test(page.name))
+    );
+    if ((isVideoEssay || isNews) && !fallbackHook) {
       if (videoPath) {
         try {
           const { detectOnScreenHeadline } = require('./videoVisionService');
@@ -229,9 +251,9 @@ async function buildAiCaptionDetails({ rawCaption = '', sourceUsername = '', pag
       if (!fallbackHook && rawCaption) {
         try {
           const { synthesizeOfflineHook } = require('./llmService');
-          fallbackHook = synthesizeOfflineHook(rawCaption, page.name || '');
+          fallbackHook = synthesizeOfflineHook(rawCaption, page.name || 'Dainik News');
         } catch (e) {
-          fallbackHook = 'The shocking untold truth behind this historic mystery';
+          fallbackHook = isNews ? 'Major National Leadership Announcement & Breaking Policy Briefing' : 'The shocking untold truth behind this historic mystery';
         }
       }
     }

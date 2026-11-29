@@ -285,6 +285,13 @@ async function generateAiCaption({ rawCaption = '', sourceUsername = '', page = 
                        page.template_preset === 'video_essay' || page.brand_theme === 'electric_lime' ||
                        page.id === 4 || String(page.id) === '4';
 
+  const isNews = (page.slug && /news|breaking|bulletin|samachar|dainik/i.test(page.slug)) ||
+                 (page.handle && /news|breaking|bulletin|samachar|dainik/i.test(page.handle)) ||
+                 (page.name && /news|breaking|bulletin|samachar|dainik/i.test(page.name)) ||
+                 page.id === 6 || String(page.id) === '6' ||
+                 page.template_preset === 'news_broadcast' || page.brand_theme === 'news_broadcast' ||
+                 page.template_preset === 'news';
+
   const isInfluencer = Boolean(
     page.slug === 'cherry' ||
     page.is_ai_influencer ||
@@ -300,9 +307,9 @@ async function generateAiCaption({ rawCaption = '', sourceUsername = '', page = 
     return await generateInfluencerCaption({ page, profile, rawCaption, hookHeadline });
   }
 
-  const defaultHandle = isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007'));
+  const defaultHandle = isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007')));
   const handle = page.handle || `@${page.slug || defaultHandle}`;
-  const pageName = page.name || (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6 Updates')));
+  const pageName = page.name || (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6 Updates'))));
   const competitorHandles = sourceUsername ? [sourceUsername] : [];
   const cleanedSource = stripHashtagsFromText(cleanRawCaption(rawCaption, competitorHandles));
 
@@ -385,6 +392,175 @@ async function generateAiCaption({ rawCaption = '', sourceUsername = '', page = 
       provider: 'original_curated_movie',
       model: 'none',
       breakdown: movieBody
+    };
+  }
+
+  // ── Dedicated News Broadcast / Dainik Bhaskar Copy & Headline Engine ──
+  if (isNews) {
+    console.log(`[LLM Service] 📰 News Broadcast Account detected (${pageName}): Generating authoritative breaking headline & journalistic breakdown.`);
+
+    const defaultNewsHeadline = 'Major National Leadership Announcement & Breaking Policy Briefing';
+    let headline = defaultNewsHeadline;
+    let newsBreakdown = cleanedSource || 'Significant national leadership briefing and breaking policy development recorded during the official press conference.';
+    let usedProvider = 'deterministic';
+    let usedModel = 'none';
+
+    let hasDetectedOnScreenHook = false;
+
+    // 1. If hookHeadline is already provided, use it directly!
+    if (hookHeadline) {
+      console.log(`[LLM Service] ⚡ Using pre-detected on-screen hook: "${hookHeadline}"`);
+      headline = hookHeadline;
+      hasDetectedOnScreenHook = true;
+    } else if (videoPath) {
+      try {
+        const { detectOnScreenHeadline } = require('./videoVisionService');
+        const visionResult = await detectOnScreenHeadline(videoPath);
+        if (visionResult && visionResult.found && visionResult.headline) {
+          console.log(`[LLM Service] 👁️ On-Screen Reel Vision detected news hook: "${visionResult.headline}"`);
+          headline = visionResult.headline;
+          hasDetectedOnScreenHook = true;
+          if (visionResult.breakdown) {
+            newsBreakdown = visionResult.breakdown;
+          }
+          usedProvider = visionResult.provider || 'gemini_vision';
+          usedModel = 'multimodal_ocr';
+        }
+      } catch (visionErr) {
+        console.warn(`[LLM Service] Video vision scan notice: ${visionErr.message}`);
+      }
+    }
+
+    // 2. Intelligent Offline Fallback Synthesizer for News
+    if (!hasDetectedOnScreenHook && headline === defaultNewsHeadline && cleanedSource) {
+      headline = synthesizeOfflineHook(cleanedSource, 'Dainik News');
+    }
+
+    const cleanHookNoStars = headline.replace(/\*\*/g, '').trim();
+    const aiPrompt = hasDetectedOnScreenHook
+      ? `You are the chief editorial director and broadcast news anchor for "${pageName}" (${handle}), a 24x7 verified national & global breaking news network.
+A news speech / announcement reel was received. From the video, we extracted this candidate headline: "${cleanHookNoStars}".
+Source context:
+"""
+${cleanedSource || ''}
+"""
+
+YOUR MANDATORY TASKS:
+1. RECHECK & SANITIZE HEADLINE:
+   - Check if "${cleanHookNoStars}" is a creator username, social profile handle, brand logo, or competitor watermark.
+   - If it is a competitor name or handle, REJECT IT! Instead, synthesize the genuine, authoritative 8-14 word editorial news headline based on what is happening in the speech/video (e.g. "Jensen Huang Returns into Office as President and CEO of NVIDIA Board").
+   - If "${cleanHookNoStars}" is the genuine headline, verify it is complete and verbatim. STRIP any competitor handles or logos!
+   - Highlight 2 to 4 of the most impactful keywords, titles, or entities in double asterisks **like this** for broadcast gold highlighting (e.g., "**Jensen Huang** Returns into Office as **CEO** of NVIDIA Board").
+2. JOURNALISTIC BREAKDOWN:
+   - Write a 2 to 3 sentence structured journalistic report summarizing the key announcement, executive remarks, and national or industry significance.
+
+Respond ONLY with valid JSON in this exact structure:
+{"headline": "...", "rawTitle": "...", "breakdown": "..."}`
+      : `You are the chief editorial director and broadcast news anchor for "${pageName}" (${handle}), a 24x7 verified national & global breaking news network.
+Analyze the source news speech / briefing below:
+
+Generate two items in strict JSON format:
+1. "headline": An authoritative, urgent breaking news headline for the broadcast video overlay.
+   - Must be 8 to 14 words long.
+   - Professional, objective, and authoritative (Dainik Bhaskar style).
+   - Absolutely NO emojis, NO hashtags, NO competitor handles.
+   - Highlight 2 to 4 key entities, titles, or action verbs in double asterisks **like this** for gold broadcast styling.
+   - (Example: "**Jensen Huang** Returns into Office as **President & CEO** of NVIDIA Board")
+2. "breakdown": A 2 to 3 sentence structured journalistic summary of the development and its impact.
+
+Source Content:
+"""
+${cleanedSource || 'Official speech archive and breaking leadership briefing.'}
+"""
+
+Respond ONLY with valid JSON in this exact structure:
+{"headline": "...", "breakdown": "..."}`;
+
+    const preferredProvider = getSetting('default_provider', 'gemini');
+    const geminiKey = getSetting('gemini_api_key', '') || process.env.GEMINI_API_KEY || '';
+    const groqKey = getSetting('groq_api_key', '') || process.env.GROQ_API_KEY || '';
+
+    const providersToTry = [];
+    if (preferredProvider === 'deterministic' || preferredProvider === 'offline') {
+      // Zero-latency: offline synthesis
+    } else if (preferredProvider === 'groq') {
+      if (groqKey) providersToTry.push({ name: 'groq', fn: () => callGroq(aiPrompt, groqKey), model: 'llama-3.3-70b-versatile' });
+      if (geminiKey) providersToTry.push({ name: 'gemini', fn: () => callGemini(aiPrompt, geminiKey), model: 'gemini-1.5-flash' });
+    } else {
+      if (geminiKey) providersToTry.push({ name: 'gemini', fn: () => callGemini(aiPrompt, geminiKey), model: 'gemini-1.5-flash' });
+      if (groqKey) providersToTry.push({ name: 'groq', fn: () => callGroq(aiPrompt, groqKey), model: 'llama-3.3-70b-versatile' });
+    }
+
+    for (const provider of providersToTry) {
+      try {
+        console.log(`[LLM Service] Querying ${provider.name} for ${pageName} news copy...`);
+        const rawOutput = await provider.fn();
+        if (rawOutput) {
+          try {
+            const jsonMatch = rawOutput.match(/\{[\s\S]*\}/);
+            const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
+            if (parsed) {
+              if (parsed.headline) {
+                let candidateHeadline = parsed.headline.trim();
+                candidateHeadline = candidateHeadline.replace(/^[@#]?[a-zA-Z0-9_.-]+:\s*/, '').trim();
+                const isCandValid = candidateHeadline.length >= 15 && candidateHeadline.split(/\s+/).length >= 3 && !/^[\d\s.,\-+]+$/.test(candidateHeadline);
+                if (isCandValid) {
+                  const { isCompetitorAccountName } = require('./videoVisionService');
+                  if (!isCompetitorAccountName(candidateHeadline.replace(/\*\*/g, ''))) {
+                    headline = candidateHeadline;
+                    console.log(`[LLM Service] ✨ News AI polished headline: "${headline}"`);
+                  }
+                }
+              }
+              if (parsed.breakdown) newsBreakdown = parsed.breakdown.trim();
+              usedProvider = provider.name;
+              usedModel = provider.model;
+              break;
+            }
+          } catch (jsonErr) {
+            console.warn('[LLM Service] Could not parse JSON from LLM, using fallback news extraction:', jsonErr.message);
+          }
+        }
+      } catch (err) {
+        console.warn(`[LLM Service] Provider ${provider.name} failed: ${err.message}`);
+      }
+    }
+
+    const newsEngagement = [
+      "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇",
+      "📢 Share this update with your network to keep everyone informed! 🔔"
+    ].join('\n');
+
+    const newsFollowLine = `📰 Follow ${handle} for 24x7 verified breaking news, official speeches & ground reports!`;
+
+    const originalTags = extractHashtags(rawCaption);
+    const defaultTagStr = page.default_hashtags || '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs #speechnews';
+    const defaultTags = extractHashtags(defaultTagStr);
+    const nicheNewsTags = ['#breakingnews', '#latestnews', '#newsupdate', '#topstories', '#dainiknews', '#currentaffairs'];
+
+    const tagSet = new Set();
+    const mergedTags = [];
+    for (const tag of [...nicheNewsTags, ...defaultTags, ...originalTags]) {
+      const lower = tag.toLowerCase();
+      if (!tagSet.has(lower) && tagSet.size < 6) {
+        tagSet.add(lower);
+        mergedTags.push(tag);
+      }
+    }
+    const hashtagBlock = mergedTags.join(' ');
+
+    const finalNewsCaption = [newsBreakdown, newsEngagement, newsFollowLine, hashtagBlock]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+
+    return {
+      caption: finalNewsCaption,
+      hookHeadline: headline,
+      rawTitle: headline.replace(/\*\*/g, '').trim(),
+      provider: usedProvider,
+      model: usedModel,
+      breakdown: newsBreakdown
     };
   }
 

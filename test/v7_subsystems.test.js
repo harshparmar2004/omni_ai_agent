@@ -640,6 +640,77 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       assert.ok(lastLine.length >= 2, 'Anti-orphan rule must guarantee at least 2 words on final line');
     }
   });
+
+  await t.test('21. Dedicated Dainik Bhaskar News Broadcast Template, Keyboard & Editorial Pipeline', async () => {
+    // 1. Pages config & Telegram Auto-Targeting
+    const pages = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'pages.json'), 'utf8'));
+    const newsPage = pages.find(p => p.id === '6' || p.slug === 'news');
+    assert.ok(newsPage, 'Page 6 (news) must exist in config/pages.json');
+    assert.strictEqual(newsPage.slug, 'news');
+    assert.strictEqual(newsPage.template_preset, 'news_broadcast');
+    assert.strictEqual(newsPage.handle, '@dainik_news24');
+
+    const { resolveAutoTargetPage } = require('../api/telegram-webhook');
+    assert.strictEqual(resolveAutoTargetPage('https://instagram.com/reel/123 p:6'), '6');
+    assert.strictEqual(resolveAutoTargetPage('https://instagram.com/reel/123 @dainik_news24'), '6');
+    assert.strictEqual(resolveAutoTargetPage('https://instagram.com/reel/123 dainik samachar'), '6');
+
+    // 2. Theme Resolution
+    const { resolvePageTheme, generateNewsBroadcastOverlay, generateFeedPostOverlay } = require('../src/utils/ffmpegHelper');
+    assert.strictEqual(resolvePageTheme(newsPage), 'news_broadcast');
+    assert.strictEqual(resolvePageTheme('@dainik_news24'), 'news_broadcast');
+    assert.strictEqual(resolvePageTheme('news'), 'news_broadcast');
+    assert.strictEqual(resolvePageTheme({}, 'news_broadcast'), 'news_broadcast');
+
+    // 3. News Overlay Generation (Dainik Bhaskar broadcast template)
+    const overlayPath = await generateNewsBroadcastOverlay('dainik_news24', {
+      hookHeadline: '**Jensen Huang** Returns Into Office As **CEO** Of NVIDIA Board',
+      pageName: 'Dainik News 24',
+      cardX: 0,
+      cardY: 540,
+      cardW: 1080,
+      cardH: 880
+    });
+    assert.ok(fs.existsSync(overlayPath), 'News broadcast overlay PNG must exist on disk');
+    const stats = fs.statSync(overlayPath);
+    assert.ok(stats.size > 20000, 'Overlay PNG must be fully rendered (>20KB)');
+
+    // 4. Feed Post Overlay Delegation
+    const delegatedOverlay = await generateFeedPostOverlay('dainik_news24', {
+      theme: 'news_broadcast',
+      hookHeadline: 'Historic Leadership Announcement In Special Broadcast',
+      cardX: 0,
+      cardY: 540,
+      cardW: 1080,
+      cardH: 880
+    });
+    assert.ok(fs.existsSync(delegatedOverlay), 'Delegated news overlay must exist');
+
+    // 5. Dedicated News Copywriting Engine
+    const { generateAiCaption } = require('../src/core/llmService');
+    const captionResult = await generateAiCaption({
+      rawCaption: 'NVIDIA Board confirms Jensen Huang returns to office as CEO following strategic transformation. #nvidia #tech',
+      sourceUsername: 'competitor_channel',
+      page: newsPage,
+      hookHeadline: '**Jensen Huang** Returns Into Office As **CEO** Of NVIDIA Board'
+    });
+    assert.ok(captionResult.caption, 'News caption must be generated');
+    assert.ok(captionResult.caption.includes('Follow @dainik_news24'), 'News caption must include @dainik_news24 follow CTA');
+    assert.ok(!captionResult.caption.includes('competitor_channel'), 'Competitor channel must be purged');
+    assert.ok(captionResult.caption.includes('#breakingnews') || captionResult.caption.includes('#latestnews') || captionResult.caption.includes('#dainiknews'), 'Must include news hashtags');
+    assert.strictEqual(captionResult.hookHeadline, '**Jensen Huang** Returns Into Office As **CEO** Of NVIDIA Board');
+
+    // 6. Caption Builder Direct Formatting
+    const { buildCaption } = require('../src/core/captionBuilder');
+    const builtCaption = buildCaption({
+      rawCaption: 'Prime Minister addresses the special national assembly today.',
+      sourceUsername: 'other_news',
+      page: newsPage
+    });
+    assert.ok(builtCaption.includes('Follow @dainik_news24'), 'buildCaption must format for Dainik News 24');
+    assert.ok(!builtCaption.includes('other_news'), 'buildCaption must strip competitor handle');
+    assert.ok(builtCaption.includes('#breakingnews') || builtCaption.includes('#dainiknews'), 'Must include default news hashtags');
+  });
 });
 
 

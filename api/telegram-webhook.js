@@ -192,15 +192,19 @@ async function getPagesList() {
     { id: '2', slug: 'movies', name: 'Movie Series 365', handle: '@movie_series_365', icon: '🎬' },
     { id: '3', slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', icon: '🍸' },
     { id: '4', slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', icon: '🧠' },
-    { id: '5', slug: 'cherry', name: 'Cherry', handle: '@cherry_official', icon: '🍒', page_type: 'ai_influencer', is_ai_influencer: 1 }
+    { id: '5', slug: 'cherry', name: 'Cherry', handle: '@cherry_official', icon: '🍒', page_type: 'ai_influencer', is_ai_influencer: 1 },
+    { id: '6', slug: 'news', name: 'Dainik News 24', handle: '@dainik_news24', icon: '📰', template_preset: 'news_broadcast' }
   ];
 }
 
 function resolveAutoTargetPage(text = '', requestedId = null) {
-  if (requestedId && ['1', '2', '3', '4', '5'].includes(String(requestedId))) {
+  if (requestedId && ['1', '2', '3', '4', '5', '6'].includes(String(requestedId))) {
     return String(requestedId);
   }
   const lower = (text || '').toLowerCase();
+  if (lower.includes('page:6') || lower.includes('p:6') || lower.includes('@dainik_news24') || lower.includes('dainik') || /news|breaking|bulletin|samachar|headline/i.test(lower)) {
+    return '6'; // @dainik_news24
+  }
   if (lower.includes('page:5') || lower.includes('p:5') || lower.includes('@cherry') || lower.includes('cherry') || /influencer|model|outfit|lifestyle|cherry/i.test(lower)) {
     return '5'; // @cherry_official
   }
@@ -721,7 +725,7 @@ async function handler(req, res) {
   console.log(`[Webhook] Inbound Instagram URL: ${rawUrl} (Shortcode: ${shortcode})`);
 
   // Check for explicit page override in user message (e.g. 'page:2' or 'p:1')
-  const explicitPageMatch = text.match(/(?:page|p):([1-5])/i);
+  const explicitPageMatch = text.match(/(?:page|p):([1-6])/i);
   if (explicitPageMatch) {
     const targetPageId = String(explicitPageMatch[1]);
     console.log(`[Webhook] Explicit Page Directive in text: #${shortcode} -> Page #${targetPageId}`);
