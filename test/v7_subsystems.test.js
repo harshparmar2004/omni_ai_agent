@@ -1046,6 +1046,7 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.ok(pubSrc.includes("media_type: 'VIDEO'") && pubSrc.includes('is_carousel_item: true'), 'publisher.js must support mixed photo+video carousels');
     const dlPySrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'instagram_downloader.py'), 'utf8');
     assert.ok(dlPySrc.includes('GraphSidecar') && dlPySrc.includes('edge_sidecar_to_children'), 'instagram_downloader.py must parse GraphSidecar carousels cleanly without hijacking as 1-video reel');
+    assert.ok(dlPySrc.includes('backfill_missing_carousel_videos') && dlPySrc.includes('item_vid_versions'), 'instagram_downloader.py must recover missing carousel video slides as real .mp4 files in embed, yt-dlp, and Playwright');
   });
 });
 

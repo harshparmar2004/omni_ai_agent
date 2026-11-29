@@ -43,8 +43,9 @@ def get_best_image_url(image_versions2):
     # Candidate 0 is the uncropped highest resolution file in Instagram's candidate list
     return candidates[0].get("url")
 
-async def download_scoped_instagram_media(url, output_dir, shortcode):
-    carousel_dir = os.path.join(output_dir, "carousels", shortcode)
+async def download_scoped_instagram_media(url, output_dir, shortcode, subdir_name=None):
+    folder_name = subdir_name or shortcode
+    carousel_dir = os.path.join(output_dir, "carousels", folder_name)
     # Clean up previous download artifacts for this shortcode to avoid stale file pollution
     if os.path.exists(carousel_dir):
         shutil.rmtree(carousel_dir, ignore_errors=True)
@@ -199,14 +200,50 @@ async def download_scoped_instagram_media(url, output_dir, shortcode):
                 vid_url = media_info.get("video_url")
 
             if carousel_items and isinstance(carousel_items, list):
-                # ── MULTI-IMAGE CAROUSEL ──────────────────────────────────────
+                # ── MIXED PHOTO + VIDEO CAROUSEL ──────────────────────────────
                 total_slides = len(carousel_items)
                 print(f"[Downloader] Detected Carousel with EXACTLY {total_slides} slides.", file=sys.stderr)
 
                 for idx, item in enumerate(carousel_items):
                     slide_num = idx + 1
+                    item_vid_versions = item.get("video_versions")
+                    item_vid_url = None
+                    if item_vid_versions and isinstance(item_vid_versions, list) and len(item_vid_versions) > 0:
+                        item_vid_url = item_vid_versions[0].get("url")
+                    elif item.get("video_url"):
+                        item_vid_url = item.get("video_url")
+
+                    is_vid_slide = bool(item_vid_url or item.get("media_type") == 2 or item.get("is_video"))
+
+                    # 1. Always preserve VIDEO slides as real .mp4 files (never downgrade to static .jpg!)
+                    if is_vid_slide and item_vid_url:
+                        try:
+                            vresp = await context.request.get(item_vid_url, timeout=40000)
+                            if vresp.status == 200:
+                                vbody = await vresp.body()
+                                if len(vbody) > 1000:
+                                    filename = f"slide_{slide_num}.mp4"
+                                    filepath = os.path.join(carousel_dir, filename)
+                                    with open(filepath, "wb") as f:
+                                        f.write(vbody)
+                                    rel_path = f"/generated/downloads/carousels/{shortcode}/{filename}"
+                                    slides.append({
+                                        "slide_number": slide_num,
+                                        "filename": filename,
+                                        "local_path": filepath,
+                                        "relative_url": rel_path,
+                                        "is_video": True,
+                                        "size_bytes": len(vbody),
+                                        "size_kb": round(len(vbody) / 1024, 1)
+                                    })
+                                    print(f"[Downloader] ✓ Saved Video Slide {slide_num}/{total_slides} ({len(vbody)//1024} KB)", file=sys.stderr)
+                                    continue
+                        except Exception as verr:
+                            print(f"[Downloader] Video slide {slide_num} download notice: {verr}", file=sys.stderr)
+
+                    # 2. Photo slide (or fallback thumbnail if video stream unavailable)
                     iv2 = item.get("image_versions2", {})
-                    img_url = get_best_image_url(iv2)
+                    img_url = get_best_image_url(iv2) or item.get("display_url")
                     if not img_url:
                         continue
 
@@ -225,10 +262,11 @@ async def download_scoped_instagram_media(url, output_dir, shortcode):
                                 "filename": filename,
                                 "local_path": filepath,
                                 "relative_url": rel_path,
+                                "is_video": False,
                                 "size_bytes": len(body),
                                 "size_kb": round(len(body) / 1024, 1)
                             })
-                            print(f"[Downloader] ✓ Saved Slide {slide_num}/{total_slides} ({len(body)//1024} KB)", file=sys.stderr)
+                            print(f"[Downloader] ✓ Saved Photo Slide {slide_num}/{total_slides} ({len(body)//1024} KB)", file=sys.stderr)
                     except Exception as err:
                         print(f"[Downloader] Failed to download slide {slide_num}: {err}", file=sys.stderr)
             elif vid_url:
@@ -343,33 +381,67 @@ async def download_scoped_instagram_media(url, output_dir, shortcode):
                 return dots.length > 1 ? dots.length : 1;
             }''')
             
-            # Scoped slide traversal
+            # Scoped slide traversal (checks for <video> slide BEFORE <img> so video slides stay .mp4!)
             for i in range(dot_count):
-                curr_src = await page.evaluate('''() => {
+                curr_vid = await page.evaluate('''() => {
                     const article = document.querySelector('article') || document.querySelector('main');
                     if (!article) return null;
-                    const imgs = [...article.querySelectorAll('img')].filter(img => {
-                        const s = img.src || '';
-                        return s.includes('cdninstagram') && !s.includes('150x150') && !s.includes('s32x32');
-                    });
-                    return imgs.length > 0 ? imgs[0].src : null;
+                    const v = article.querySelector('video');
+                    if (!v) return null;
+                    const s = v.src || v.querySelector('source')?.src || '';
+                    return (s && !s.startsWith('blob:')) ? s : null;
                 }''')
-                if curr_src:
-                    resp = await context.request.get(curr_src, timeout=15000)
-                    if resp.status == 200:
-                        body = await resp.body()
-                        filename = f"slide_{i+1}.jpg"
-                        filepath = os.path.join(carousel_dir, filename)
-                        with open(filepath, "wb") as f:
-                            f.write(body)
-                        slides.append({
-                            "slide_number": i+1,
-                            "filename": filename,
-                            "local_path": filepath,
-                            "relative_url": f"/generated/downloads/carousels/{shortcode}/{filename}",
-                            "size_bytes": len(body),
-                            "size_kb": round(len(body) / 1024, 1)
-                        })
+                saved_vid = False
+                if curr_vid:
+                    try:
+                        vresp = await context.request.get(curr_vid, timeout=30000)
+                        if vresp.status == 200:
+                            vbody = await vresp.body()
+                            if len(vbody) > 1000:
+                                filename = f"slide_{i+1}.mp4"
+                                filepath = os.path.join(carousel_dir, filename)
+                                with open(filepath, "wb") as f:
+                                    f.write(vbody)
+                                slides.append({
+                                    "slide_number": i+1,
+                                    "filename": filename,
+                                    "local_path": filepath,
+                                    "relative_url": f"/generated/downloads/carousels/{shortcode}/{filename}",
+                                    "is_video": True,
+                                    "size_bytes": len(vbody),
+                                    "size_kb": round(len(vbody) / 1024, 1)
+                                })
+                                saved_vid = True
+                    except Exception:
+                        pass
+
+                if not saved_vid:
+                    curr_src = await page.evaluate('''() => {
+                        const article = document.querySelector('article') || document.querySelector('main');
+                        if (!article) return null;
+                        const imgs = [...article.querySelectorAll('img')].filter(img => {
+                            const s = img.src || '';
+                            return s.includes('cdninstagram') && !s.includes('150x150') && !s.includes('s32x32');
+                        });
+                        return imgs.length > 0 ? imgs[0].src : null;
+                    }''')
+                    if curr_src:
+                        resp = await context.request.get(curr_src, timeout=15000)
+                        if resp.status == 200:
+                            body = await resp.body()
+                            filename = f"slide_{i+1}.jpg"
+                            filepath = os.path.join(carousel_dir, filename)
+                            with open(filepath, "wb") as f:
+                                f.write(body)
+                            slides.append({
+                                "slide_number": i+1,
+                                "filename": filename,
+                                "local_path": filepath,
+                                "relative_url": f"/generated/downloads/carousels/{shortcode}/{filename}",
+                                "is_video": False,
+                                "size_bytes": len(body),
+                                "size_kb": round(len(body) / 1024, 1)
+                            })
                 # Advance slide
                 await page.evaluate('''() => {
                     const btn = document.querySelector('button[aria-label="Next"]');
@@ -408,6 +480,158 @@ async def download_scoped_instagram_media(url, output_dir, shortcode):
             "is_carousel": total > 1,
             "is_video": False
         }
+
+def backfill_missing_carousel_videos(shortcode, carousel_dir, slides, missing_video_slides, clean_session=None):
+    """
+    When Instagram's guest embed omits `video_url` on one or more `is_video=True` carousel slides
+    (e.g. Slide 2 or Slide 3 in a mixed photo+video carousel), recover the real .mp4 streams via
+    yt-dlp playlist extraction (and Playwright video_versions fallback if needed) so video slides
+    are NEVER silently downgraded to static .jpg thumbnails!
+    """
+    if not missing_video_slides:
+        return slides
+
+    post_url = f"https://www.instagram.com/p/{shortcode}/"
+    remaining = {m["slide_number"]: m for m in missing_video_slides}
+    print(f"[Downloader] 🎬 Recovering {len(remaining)} missing carousel video slide(s): {sorted(remaining.keys())}...", file=sys.stderr)
+
+    # Strategy 1: yt-dlp --yes-playlist JSON dump (fast, works natively on Ubuntu GitHub Actions)
+    try:
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "--yes-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            "--skip-download"
+        ]
+        if clean_session:
+            cmd.extend(["--add-header", f"Cookie: sessionid={clean_session}"])
+        cmd.append(post_url)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+        if res.returncode == 0 and res.stdout.strip():
+            info = json.loads(res.stdout.strip().splitlines()[-1])
+            entries = info.get("entries") or ([info] if info.get("url") else [])
+
+            # Build lookup by child id/shortcode AND by 1-based video index
+            entry_by_id = {}
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                eid = str(e.get("id") or "")
+                if eid:
+                    entry_by_id[eid] = e
+
+            import requests
+            for slide_num in list(remaining.keys()):
+                meta = remaining[slide_num]
+                child_id = str(meta.get("id") or "")
+                child_sc = str(meta.get("shortcode") or "")
+                video_ord = meta.get("video_ordinal", 0)
+
+                matched_entry = (
+                    entry_by_id.get(child_id)
+                    or entry_by_id.get(child_sc)
+                    or (entries[video_ord] if 0 <= video_ord < len(entries) else None)
+                )
+                if not matched_entry:
+                    continue
+
+                # Pick best direct mp4 URL or invoke yt-dlp for that exact playlist item
+                vid_u = matched_entry.get("url")
+                if not vid_u or ".m3u8" in str(vid_u):
+                    fmts = matched_entry.get("formats") or []
+                    mp4s = [f for f in fmts if f.get("ext") == "mp4" and f.get("vcodec") != "none" and f.get("acodec") != "none" and f.get("url")]
+                    if mp4s:
+                        vid_u = mp4s[-1].get("url")
+
+                fn = f"slide_{slide_num}.mp4"
+                fp = os.path.join(carousel_dir, fn)
+                downloaded = False
+
+                if vid_u and str(vid_u).startswith("http") and ".m3u8" not in str(vid_u):
+                    try:
+                        vr = requests.get(vid_u, headers={"User-Agent": "Mozilla/5.0"}, stream=True, timeout=35)
+                        if vr.status_code == 200:
+                            with open(fp, "wb") as f:
+                                for ch in vr.iter_content(chunk_size=65536):
+                                    if ch:
+                                        f.write(ch)
+                            if os.path.exists(fp) and os.path.getsize(fp) > 2000:
+                                downloaded = True
+                    except Exception:
+                        pass
+
+                if not downloaded and matched_entry.get("playlist_index"):
+                    pl_idx = str(matched_entry["playlist_index"])
+                    dl_cmd = [
+                        sys.executable, "-m", "yt_dlp",
+                        "--yes-playlist", "--playlist-items", pl_idx,
+                        "-f", "bv*+ba/b", "--merge-output-format", "mp4",
+                        "-o", fp, post_url
+                    ]
+                    if clean_session:
+                        dl_cmd.extend(["--add-header", f"Cookie: sessionid={clean_session}"])
+                    dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=45)
+                    if dl_res.returncode == 0 and os.path.exists(fp) and os.path.getsize(fp) > 2000:
+                        downloaded = True
+
+                if downloaded:
+                    # Upgrade slide entry from static .jpg thumbnail -> real .mp4 video!
+                    for s in slides:
+                        if s.get("slide_number") == slide_num:
+                            old_jpg = s.get("local_path")
+                            if old_jpg and old_jpg.endswith(".jpg") and os.path.exists(old_jpg):
+                                try:
+                                    os.remove(old_jpg)
+                                except Exception:
+                                    pass
+                            s["filename"] = fn
+                            s["local_path"] = fp
+                            s["relative_url"] = f"/generated/downloads/carousels/{shortcode}/{fn}"
+                            s["is_video"] = True
+                            s["size_bytes"] = os.path.getsize(fp)
+                            break
+                    del remaining[slide_num]
+                    print(f"[Downloader] ✅ Recovered real Video Slide {slide_num} via yt-dlp ({os.path.getsize(fp)//1024} KB)", file=sys.stderr)
+    except Exception as yt_bf_err:
+        print(f"[Downloader] yt-dlp video backfill notice: {yt_bf_err}", file=sys.stderr)
+
+    # Strategy 2: If any video slides are STILL missing, pull their video_versions via Playwright
+    if remaining:
+        try:
+            pw_dir = os.path.join(os.path.dirname(carousel_dir), f"{shortcode}_pw_tmp")
+            pw_res = asyncio.run(download_scoped_instagram_media(post_url, os.path.dirname(os.path.dirname(carousel_dir)), shortcode, subdir_name=f"{shortcode}_pw_tmp"))
+            if pw_res and pw_res.get("success") and pw_res.get("slides"):
+                pw_by_num = {s.get("slide_number"): s for s in pw_res["slides"]}
+                for slide_num in list(remaining.keys()):
+                    ps = pw_by_num.get(slide_num)
+                    if ps and ps.get("is_video") and ps.get("local_path") and os.path.exists(ps["local_path"]):
+                        fn = f"slide_{slide_num}.mp4"
+                        fp = os.path.join(carousel_dir, fn)
+                        shutil.copy2(ps["local_path"], fp)
+                        for s in slides:
+                            if s.get("slide_number") == slide_num:
+                                old_jpg = s.get("local_path")
+                                if old_jpg and old_jpg.endswith(".jpg") and os.path.exists(old_jpg):
+                                    try:
+                                        os.remove(old_jpg)
+                                    except Exception:
+                                        pass
+                                s["filename"] = fn
+                                s["local_path"] = fp
+                                s["relative_url"] = f"/generated/downloads/carousels/{shortcode}/{fn}"
+                                s["is_video"] = True
+                                s["size_bytes"] = os.path.getsize(fp)
+                                break
+                        del remaining[slide_num]
+                        print(f"[Downloader] ✅ Recovered real Video Slide {slide_num} via Playwright ({os.path.getsize(fp)//1024} KB)", file=sys.stderr)
+            if os.path.exists(pw_dir):
+                shutil.rmtree(pw_dir, ignore_errors=True)
+        except Exception as pw_bf_err:
+            print(f"[Downloader] Playwright video backfill notice: {pw_bf_err}", file=sys.stderr)
+
+    return slides
+
 
 def download_via_embed(shortcode, output_dir):
     """Ultra-fast direct stream extraction via Instagram embed (sub-second, bypasses login walls)."""
@@ -450,11 +674,18 @@ def download_via_embed(shortcode, output_dir):
                                 os.makedirs(carousel_dir, exist_ok=True)
 
                                 slides = []
+                                missing_video_slides = []
+                                video_ordinal = 0
                                 for idx, edge in enumerate(edges):
                                     node = edge.get("node") or {}
                                     slide_num = idx + 1
                                     is_vid = bool(node.get("is_video"))
-                                    vid_u = node.get("video_url")
+                                    vid_versions = node.get("video_versions")
+                                    vid_u = node.get("video_url") or (
+                                        vid_versions[0].get("url")
+                                        if isinstance(vid_versions, list) and len(vid_versions) > 0 and isinstance(vid_versions[0], dict)
+                                        else None
+                                    )
                                     disp_u = node.get("display_url")
 
                                     if is_vid and vid_u:
@@ -476,9 +707,20 @@ def download_via_embed(shortcode, output_dir):
                                                         "is_video": True,
                                                         "size_bytes": os.path.getsize(fp)
                                                     })
+                                                    video_ordinal += 1
                                                     continue
                                         except Exception as v_err:
                                             print(f"[Downloader] Embed carousel video slide {slide_num} notice: {v_err}", file=sys.stderr)
+
+                                    if is_vid:
+                                        # Record missing video slide so backfill_missing_carousel_videos recovers the real .mp4!
+                                        missing_video_slides.append({
+                                            "slide_number": slide_num,
+                                            "id": node.get("id"),
+                                            "shortcode": node.get("shortcode"),
+                                            "video_ordinal": video_ordinal
+                                        })
+                                        video_ordinal += 1
 
                                     if disp_u:
                                         try:
@@ -499,8 +741,14 @@ def download_via_embed(shortcode, output_dir):
                                         except Exception as i_err:
                                             print(f"[Downloader] Embed carousel image slide {slide_num} notice: {i_err}", file=sys.stderr)
 
+                                # Recover any is_video=True slide whose video_url was omitted by guest embed!
+                                if missing_video_slides:
+                                    clean_sess = scout_session.strip().strip('"').strip("'") if scout_session else None
+                                    slides = backfill_missing_carousel_videos(shortcode, carousel_dir, slides, missing_video_slides, clean_sess)
+
                                 if len(slides) > 0:
-                                    print(f"[Downloader] ✓ Fast-path extracted {len(slides)}-slide Carousel via Instagram Embed from @{owner}", file=sys.stderr)
+                                    vid_cnt = sum(1 for s in slides if s.get("is_video"))
+                                    print(f"[Downloader] ✓ Extracted {len(slides)}-slide Carousel ({vid_cnt} video, {len(slides)-vid_cnt} photo) from @{owner}", file=sys.stderr)
                                     return {
                                         "success": True,
                                         "type": "carousel" if len(slides) > 1 else ("reel" if slides[0].get("is_video") else "image"),
@@ -522,7 +770,7 @@ def download_via_embed(shortcode, output_dir):
 
             # Never hijack a GraphSidecar carousel as a 1-video Reel via regex!
             if "GraphSidecar" in html or "edge_sidecar_to_children" in html:
-                return None
+                return {"success": False, "_is_carousel_hint": True}
 
             # 1B. Single Video Reel fast-path in embed payload
             m = re.search(r'video_url[\\"]+:[\\"]+(https:.*?\.(?:mp4|webm)[^"\'\s]*?)(?=[\\"]{1,4}[,}])', html)
@@ -577,18 +825,23 @@ def download_instagram_media(url, output_dir):
     shortcode = extract_shortcode(url)
 
     # ── 1. Ultra-Fast Path: Direct Instagram Embed Extraction (< 1 second) ────
+    is_carousel_hint = False
     try:
         embed_result = download_via_embed(shortcode, output_dir)
         if embed_result and embed_result.get("success"):
             return embed_result
+        if embed_result and embed_result.get("_is_carousel_hint"):
+            is_carousel_hint = True
+            print(f"[Downloader] Detected GraphSidecar carousel — skipping single-video yt-dlp path, using full mixed-carousel extractor...", file=sys.stderr)
     except Exception as embed_err:
         print(f"[Embed notice: {embed_err}]", file=sys.stderr)
 
-    # ── 2. Fast Path: Single-Pass yt-dlp Stream Extractor (< 5 seconds) ────────
+    # ── 2. Fast Path: Single-Pass yt-dlp Stream Extractor (< 5 seconds, Reels only) ────────
     output_template = os.path.join(output_dir, f"{shortcode}.%(ext)s")
     scout_session = os.environ.get('INSTAGRAM_SESSION_ID') or os.environ.get('IG_SESSION_ID') or os.environ.get('SCOUT_SESSION_ID') or os.environ.get('INSTAGRAM_SESSIONID')
     clean_session = scout_session.strip().strip('"').strip("'") if scout_session else None
-    try:
+    if not is_carousel_hint:
+      try:
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "-f", "bv*+ba/b",
@@ -657,7 +910,7 @@ def download_instagram_media(url, output_dir):
                             "slides_count": 0,
                             "slides": []
                         }
-    except Exception as yt_err:
+      except Exception as yt_err:
         print(f"[yt-dlp fast path notice: {yt_err} -> proceeding to Scoped Playwright Extractor]", file=sys.stderr)
 
     # ── 2. Playwright Scoped Post Media Extractor ─────────────────────────────
