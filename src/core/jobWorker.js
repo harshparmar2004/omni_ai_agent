@@ -486,16 +486,51 @@ class JobWorkerPool {
           onProgress
         });
       } else if (mediaType === 'carousel') {
+        let carouselPaths = [...mediaPaths];
+        if (!isInfluencerPage && sourceUploader) {
+          try {
+            const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
+            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: 'carousel_brand_swap' });
+            const swapRes = await brandSwapCarouselSlides(carouselPaths, {
+              sourceUsername: sourceUploader,
+              page
+            });
+            if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths.length > 0) {
+              carouselPaths = swapRes.mediaPaths;
+              processedMediaPaths = [...carouselPaths];
+              console.log(`[Job Worker] 🎨 Carousel Brand Swapper rebranded ${swapRes.swappedCount}/${carouselPaths.length} slide(s) from @${sourceUploader} -> ${page.handle}`);
+            }
+          } catch (swapErr) {
+            console.warn(`[Job Worker] Carousel brand swap notice: ${swapErr.message}`);
+          }
+        }
         pubResult = await publishCarousel({
           page,
-          imagePaths: mediaPaths,
+          imagePaths: carouselPaths,
           caption: finalCaption,
           onProgress
         });
       } else {
+        let singleImgPath = mediaPaths[0];
+        if (!isInfluencerPage && sourceUploader && singleImgPath) {
+          try {
+            const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
+            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: 'image_brand_swap' });
+            const swapRes = await brandSwapCarouselSlides([singleImgPath], {
+              sourceUsername: sourceUploader,
+              page
+            });
+            if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths[0]) {
+              singleImgPath = swapRes.mediaPaths[0];
+              processedMediaPaths[0] = singleImgPath;
+            }
+          } catch (swapErr) {
+            console.warn(`[Job Worker] Image brand swap notice: ${swapErr.message}`);
+          }
+        }
         pubResult = await publishImage({
           page,
-          imagePath: mediaPaths[0],
+          imagePath: singleImgPath,
           caption: finalCaption,
           onProgress
         });

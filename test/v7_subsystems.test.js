@@ -748,6 +748,124 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     const runnerJs = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'repost_single.js'), 'utf8');
     assert.ok(runnerJs.includes("slug: 'news'") && runnerJs.includes('NEWS_META_ACCESS_TOKEN'), 'Cloud runner must seed Page 6 news account');
   });
+
+  await t.test('22. Universal Carousel & Photo Brand-Swap Pipeline (@technology / @pubity / @wealth)', async () => {
+    const os = require('os');
+    const { createCanvas } = require('@napi-rs/canvas');
+    const {
+      brandSwapCarouselSlides,
+      matchCompetitorHandleWords
+    } = require('../src/core/carouselBrandSwapper');
+    const { cleanRawCaption, buildCaption } = require('../src/core/captionBuilder');
+
+    // 1. Universal Handle Matcher (exact, @handle, fuzzy OCR, multi-word, negative non-matches)
+    const sampleWords = [
+      { text: 'TECHNOLOGY', confidence: 95, bbox: { x0: 420, y0: 910, x1: 660, y1: 932 } },
+      { text: 'NVIDIA', confidence: 96, bbox: { x0: 80, y0: 960, x1: 300, y1: 1050 } }
+    ];
+    const exactMatch = matchCompetitorHandleWords(sampleWords, 'technology');
+    assert.strictEqual(exactMatch.length, 1, 'Must match exact competitor handle');
+    assert.strictEqual(exactMatch[0].score, 1.0);
+
+    const fuzzyMatch = matchCompetitorHandleWords(
+      [{ text: 'TECHN0LOGY', confidence: 88, bbox: { x0: 850, y0: 18, x1: 1060, y1: 36 } }],
+      '@technology'
+    );
+    assert.strictEqual(fuzzyMatch.length, 1, 'Must fuzzy-match single-char OCR noise');
+
+    const multiWordMatch = matchCompetitorHandleWords(
+      [
+        { text: 'THE', confidence: 90, bbox: { x0: 100, y0: 20, x1: 150, y1: 40 } },
+        { text: 'AI', confidence: 92, bbox: { x0: 160, y0: 20, x1: 195, y1: 40 } },
+        { text: 'FOCUS', confidence: 94, bbox: { x0: 205, y0: 20, x1: 290, y1: 40 } }
+      ],
+      'the_ai_focus'
+    );
+    assert.strictEqual(multiWordMatch.length, 1, 'Must match adjacent multi-word competitor handle');
+
+    const noMatch = matchCompetitorHandleWords(
+      [{ text: 'ROCKET', confidence: 95, bbox: { x0: 100, y0: 980, x1: 260, y1: 1040 } }],
+      'technology'
+    );
+    assert.strictEqual(noMatch.length, 0, 'Must NOT false-match unrelated headline words');
+
+    // 2. End-to-End Pure-Node Brand Swap on Synthetic Cover (with divider bar) + Inner Slide (corner watermark)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-brandswap-'));
+    try {
+      // Slide 1: Editorial cover with horizontal white divider bar ──── TECHNOLOGY ────
+      const c1 = createCanvas(1080, 1350);
+      const ctx1 = c1.getContext('2d');
+      const grad = ctx1.createLinearGradient(0, 0, 0, 1350);
+      grad.addColorStop(0, '#1a2740');
+      grad.addColorStop(0.65, '#101824');
+      grad.addColorStop(1, '#05070a');
+      ctx1.fillStyle = grad;
+      ctx1.fillRect(0, 0, 1080, 1350);
+      // Flanking thin white divider lines
+      ctx1.fillStyle = '#FFFFFF';
+      ctx1.fillRect(90, 919, 320, 3);
+      ctx1.fillRect(670, 919, 320, 3);
+      ctx1.font = '900 26px Arial';
+      ctx1.textAlign = 'center';
+      ctx1.textBaseline = 'middle';
+      ctx1.fillText('TECHNOLOGY', 540, 920);
+      // Giant headline below
+      ctx1.font = '900 92px Arial';
+      ctx1.fillText('AI BREAKTHROUGH', 540, 1060);
+      const s1Path = path.join(tmpDir, 'slide_1.jpg');
+      fs.writeFileSync(s1Path, c1.toBuffer('image/jpeg'));
+
+      // Slide 2: Inner screenshot with top-right TECHNOLOGY watermark on black bar
+      const c2 = createCanvas(1080, 1350);
+      const ctx2 = c2.getContext('2d');
+      ctx2.fillStyle = '#000000';
+      ctx2.fillRect(0, 0, 1080, 1350);
+      ctx2.fillStyle = '#181818';
+      ctx2.fillRect(80, 140, 920, 1050);
+      ctx2.fillStyle = '#FFFFFF';
+      ctx2.font = '900 22px Arial';
+      ctx2.textAlign = 'right';
+      ctx2.textBaseline = 'top';
+      ctx2.fillText('TECHNOLOGY', 1055, 18);
+      const s2Path = path.join(tmpDir, 'slide_2.jpg');
+      fs.writeFileSync(s2Path, c2.toBuffer('image/jpeg'));
+
+      const outDir = path.join(tmpDir, 'out');
+      const swapRes = await brandSwapCarouselSlides([s1Path, s2Path], {
+        sourceUsername: 'technology',
+        page: { id: '2', slug: 'ai', name: 'Cult Information', handle: '@cult.information' },
+        outputDir: outDir
+      });
+
+      assert.strictEqual(swapRes.swappedCount, 2, 'Both cover divider-bar slide and inner watermark slide must be swapped');
+      assert.strictEqual(swapRes.mediaPaths.length, 2, 'Must return updated paths for all slides');
+      assert.ok(fs.existsSync(swapRes.mediaPaths[0]) && fs.existsSync(swapRes.mediaPaths[1]), 'Rebranded slide JPGs must exist');
+      assert.ok(swapRes.slideReports[0].detections.some(d => d.hasDivider), 'Cover slide must detect and redraw horizontal divider bar');
+      assert.strictEqual(swapRes.slideReports[1].detections.some(d => d.hasDivider), false, 'Inner corner watermark must NOT falsely draw divider bar');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. Caption Credit-Stripping Word-Boundary Safety
+    const rawTechCap = 'The new AI platform was criticised for using extra resources. Media: TechyAizen on X #technology';
+    const cleaned = cleanRawCaption(rawTechCap, 'technology');
+    assert.ok(cleaned.includes('criticised'), 'cleanRawCaption must NOT corrupt "criticised" via "cr" prefix');
+    assert.ok(cleaned.includes('resources'), 'cleanRawCaption must NOT corrupt "resources" via "source" substring');
+    assert.ok(!/TechyAizen/i.test(cleaned), 'cleanRawCaption must strip "Media: TechyAizen on X" credit');
+
+    const finalCap = buildCaption({
+      rawCaption: rawTechCap,
+      sourceUsername: 'technology',
+      page: { id: '2', slug: 'ai', name: 'Cult Information', handle: '@cult.information' }
+    });
+    assert.ok(finalCap.includes('resources') && finalCap.includes('criticised'));
+    assert.ok(finalCap.includes('@cult.information'), 'Final caption must include destination page CTA');
+
+    // 4. Production Pipeline Wiring Check (jobWorker.js)
+    const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jobWorker.js'), 'utf8');
+    assert.ok(workerSrc.includes('brandSwapCarouselSlides'), 'jobWorker.js must invoke brandSwapCarouselSlides in production');
+    assert.ok(workerSrc.includes("mediaType === 'carousel'") && workerSrc.includes("mediaType === 'image'"), 'jobWorker.js must cover both carousel and single image posts');
+  });
 });
 
 

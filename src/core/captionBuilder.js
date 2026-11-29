@@ -6,7 +6,8 @@
  */
 
 const CTA_PATTERNS = [
-  /(?:credit|credits|cr|via|source|repost|original|video\s+by|clip\s+by)\s*:?\s*@?[a-zA-Z0-9_.-]+/gi,
+  /\b(?:credit|credits|cr|via|source|media|repost|original|video\s+by|clip\s+by)\s*:\s*@?[a-zA-Z0-9_.-]+(?:\s+on\s+(?:x|twitter|ig|instagram|tiktok|youtube))?/gi,
+  /\b(?:credit|credits|cr|via|source|repost|video\s+by|clip\s+by)\s+@[a-zA-Z0-9_.-]+/gi,
   /comment\s+["'“‘]?[a-zA-Z0-9_-]+["'”’]?\s+(?:below|to\s+get|for\s+the\s+link|and\s+I['’]?ll\s+dm|to\s+receive)[^\n.]*/gi,
   /(?:drop\s+a\s+comment|type)\s+["'“‘]?[a-zA-Z0-9_-]+["'”’]?[^\n.]*/gi,
   /link\s+in\s+bio[^\n.]*/gi,
@@ -107,6 +108,7 @@ function stripHashtagsFromText(text) {
   if (!text) return '';
   return text
     .replace(/#[a-zA-Z0-9_]+/g, '')
+    .replace(/(?:^|\s)#(?=\s|$)/g, ' ')
     .replace(/(?:\s*\|\s*){2,}/g, ' ')
     .replace(/\s*\|\s*$/gm, '')
     .replace(/^\s*\|\s*/gm, '')
