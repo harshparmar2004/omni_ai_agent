@@ -277,19 +277,30 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
 
   if (onProgress) onProgress('uploading_items', 0, imagePaths.length);
 
-  // 1. Create child items
+  // 1. Create child items (supports photo-only AND mixed photo+video carousels!)
   const childIds = [];
-  for (let i = 0; i < Math.min(10, imagePaths.length); i++) {
-    const publicUrl = await getPublicUrlForMedia(imagePaths[i]);
+  const maxItems = Math.min(10, imagePaths.length);
+  for (let i = 0; i < maxItems; i++) {
+    const itemPath = imagePaths[i];
+    const isVideoItem = /\.(mp4|mov|webm|mkv)$/i.test(String(itemPath || ''));
+    const publicUrl = await getPublicUrlForMedia(itemPath);
     let childRes;
     try {
+      const childParams = isVideoItem
+        ? {
+            media_type: 'VIDEO',
+            video_url: publicUrl,
+            is_carousel_item: true,
+            access_token: token
+          }
+        : {
+            image_url: publicUrl,
+            is_carousel_item: true,
+            access_token: token
+          };
       childRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
-        params: {
-          image_url: publicUrl,
-          is_carousel_item: true,
-          access_token: token
-        },
-        timeout: 25000
+        params: childParams,
+        timeout: 30000
       });
     } catch (itemErr) {
       throw formatMetaError(itemErr, `Carousel child item ${i + 1} creation failed`);
@@ -297,8 +308,11 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
 
     const childId = childRes.data?.id;
     if (!childId) throw new Error(`Failed to create carousel child item ${i + 1}`);
+    if (isVideoItem) {
+      await pollContainer(childId, token, baseUrl, onProgress);
+    }
     childIds.push(childId);
-    if (onProgress) onProgress('uploading_items', i + 1, imagePaths.length);
+    if (onProgress) onProgress('uploading_items', i + 1, maxItems);
   }
 
   // 2. Create parent container

@@ -424,7 +424,107 @@ def download_via_embed(shortcode, output_dir):
         r = requests.get(embed_url, headers=headers, timeout=12)
         if r.status_code == 200:
             html = r.text
-            # Look for video_url in embed payload
+
+            # 1A. Parse structured contextJSON first — cleanly handles Carousels (GraphSidecar, including mixed photo+video!),
+            # Single Photos (GraphImage), and Single Reels (GraphVideo) without misclassifying a mixed carousel as a 1-video Reel!
+            try:
+                pos = html.find('"contextJSON":')
+                if pos != -1:
+                    start = html.find('"', pos + len('"contextJSON":'))
+                    if start != -1:
+                        dec = json.JSONDecoder()
+                        raw_ctx, _ = dec.raw_decode(html, start)
+                        ctx = json.loads(raw_ctx)
+                        media = (ctx.get("gql_data") or {}).get("shortcode_media") or {}
+                        typename = media.get("__typename") or ""
+                        owner = (media.get("owner") or {}).get("username") or "instagram"
+                        cap_edges = ((media.get("edge_media_to_caption") or {}).get("edges") or [])
+                        caption = (cap_edges[0].get("node", {}).get("text") if cap_edges else "") or ""
+
+                        if typename == "GraphSidecar":
+                            edges = ((media.get("edge_sidecar_to_children") or {}).get("edges") or [])
+                            if len(edges) > 0:
+                                carousel_dir = os.path.join(output_dir, "carousels", shortcode)
+                                if os.path.exists(carousel_dir):
+                                    shutil.rmtree(carousel_dir, ignore_errors=True)
+                                os.makedirs(carousel_dir, exist_ok=True)
+
+                                slides = []
+                                for idx, edge in enumerate(edges):
+                                    node = edge.get("node") or {}
+                                    slide_num = idx + 1
+                                    is_vid = bool(node.get("is_video"))
+                                    vid_u = node.get("video_url")
+                                    disp_u = node.get("display_url")
+
+                                    if is_vid and vid_u:
+                                        try:
+                                            vr = requests.get(vid_u, headers={"User-Agent": "Mozilla/5.0"}, stream=True, timeout=35)
+                                            if vr.status_code == 200:
+                                                fn = f"slide_{slide_num}.mp4"
+                                                fp = os.path.join(carousel_dir, fn)
+                                                with open(fp, "wb") as f:
+                                                    for ch in vr.iter_content(chunk_size=65536):
+                                                        if ch:
+                                                            f.write(ch)
+                                                if os.path.exists(fp) and os.path.getsize(fp) > 1000:
+                                                    slides.append({
+                                                        "slide_number": slide_num,
+                                                        "filename": fn,
+                                                        "local_path": fp,
+                                                        "relative_url": f"/generated/downloads/carousels/{shortcode}/{fn}",
+                                                        "is_video": True,
+                                                        "size_bytes": os.path.getsize(fp)
+                                                    })
+                                                    continue
+                                        except Exception as v_err:
+                                            print(f"[Downloader] Embed carousel video slide {slide_num} notice: {v_err}", file=sys.stderr)
+
+                                    if disp_u:
+                                        try:
+                                            ir = requests.get(disp_u, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+                                            if ir.status_code == 200 and len(ir.content) > 500:
+                                                fn = f"slide_{slide_num}.jpg"
+                                                fp = os.path.join(carousel_dir, fn)
+                                                with open(fp, "wb") as f:
+                                                    f.write(ir.content)
+                                                slides.append({
+                                                    "slide_number": slide_num,
+                                                    "filename": fn,
+                                                    "local_path": fp,
+                                                    "relative_url": f"/generated/downloads/carousels/{shortcode}/{fn}",
+                                                    "is_video": False,
+                                                    "size_bytes": len(ir.content)
+                                                })
+                                        except Exception as i_err:
+                                            print(f"[Downloader] Embed carousel image slide {slide_num} notice: {i_err}", file=sys.stderr)
+
+                                if len(slides) > 0:
+                                    print(f"[Downloader] ✓ Fast-path extracted {len(slides)}-slide Carousel via Instagram Embed from @{owner}", file=sys.stderr)
+                                    return {
+                                        "success": True,
+                                        "type": "carousel" if len(slides) > 1 else ("reel" if slides[0].get("is_video") else "image"),
+                                        "id": shortcode,
+                                        "title": caption[:80] if caption else f"Instagram Carousel {shortcode}",
+                                        "caption": caption,
+                                        "uploader": owner,
+                                        "owner": owner,
+                                        "duration": 0,
+                                        "local_file": slides[0]["filename"],
+                                        "relative_url": slides[0]["relative_url"],
+                                        "is_video": False if len(slides) > 1 else bool(slides[0].get("is_video")),
+                                        "is_carousel": len(slides) > 1,
+                                        "slides_count": len(slides),
+                                        "slides": slides
+                                    }
+            except Exception as ctx_err:
+                print(f"[Downloader embed contextJSON notice: {ctx_err}]", file=sys.stderr)
+
+            # Never hijack a GraphSidecar carousel as a 1-video Reel via regex!
+            if "GraphSidecar" in html or "edge_sidecar_to_children" in html:
+                return None
+
+            # 1B. Single Video Reel fast-path in embed payload
             m = re.search(r'video_url[\\"]+:[\\"]+(https:.*?\.(?:mp4|webm)[^"\'\s]*?)(?=[\\"]{1,4}[,}])', html)
             if m:
                 raw_url = m.group(1)

@@ -37,7 +37,7 @@ function downloadInstagramMedia(url) {
 
     console.log(`[Downloader] 📥 Downloading media for ${shortcode}...`);
 
-    exec(command, { timeout: 70000, env: { ...process.env } }, async (error, stdout, stderr) => {
+    exec(command, { timeout: 120000, env: { ...process.env } }, async (error, stdout, stderr) => {
       let rawResult = null;
       try {
         const out = stdout.trim();
@@ -61,9 +61,9 @@ function downloadInstagramMedia(url) {
 
       // Normalise output
       const publicDir = path.join(__dirname, '..', '..', 'public');
-      const isVideo = Boolean(rawResult.is_video || rawResult.type === 'video' || rawResult.type === 'reel');
       const isCarousel = Boolean(rawResult.is_carousel || rawResult.type === 'carousel' || (rawResult.slides && rawResult.slides.length > 1));
-      const mediaType = isVideo ? 'reel' : (isCarousel ? 'carousel' : 'image');
+      const isVideo = !isCarousel && Boolean(rawResult.is_video || rawResult.type === 'video' || rawResult.type === 'reel');
+      const mediaType = isCarousel ? 'carousel' : (isVideo ? 'reel' : 'image');
 
       let mediaPaths = [];
 
@@ -73,12 +73,14 @@ function downloadInstagramMedia(url) {
         mediaPaths = [rawResult.relative_url];
       }
 
-      // Ensure Meta compliance
+      // Ensure Meta compliance (skip .mp4/.mov slides in mixed photo+video carousels)
       try {
         if (isVideo && mediaPaths.length > 0) {
           console.log('[Downloader] ⚡ Fast path: Skipping redundant pre-transcode pass (prepareVideoForFeedCard will apply branding & Meta encoding).');
         } else if (mediaPaths.length > 0) {
           for (let i = 0; i < mediaPaths.length; i++) {
+            const ext = path.extname(mediaPaths[i]).toLowerCase();
+            if (['.mp4', '.mov', '.webm', '.mkv'].includes(ext)) continue;
             const absImgPath = path.join(publicDir, mediaPaths[i].replace(/^\//, ''));
             if (fs.existsSync(absImgPath)) {
               const compRes = await ensureMetaCompliantImage(absImgPath);

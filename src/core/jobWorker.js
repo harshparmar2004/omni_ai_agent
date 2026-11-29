@@ -504,12 +504,22 @@ class JobWorkerPool {
             console.warn(`[Job Worker] Carousel brand swap notice: ${swapErr.message}`);
           }
         }
-        pubResult = await publishCarousel({
-          page,
-          imagePaths: carouselPaths,
-          caption: finalCaption,
-          onProgress
-        });
+        if (carouselPaths.length >= 2) {
+          pubResult = await publishCarousel({
+            page,
+            imagePaths: carouselPaths,
+            caption: finalCaption,
+            onProgress
+          });
+        } else if (carouselPaths.length === 1) {
+          const onlyPath = carouselPaths[0];
+          const isOnlyVid = /\.(mp4|mov|webm|mkv)$/i.test(String(onlyPath || ''));
+          pubResult = isOnlyVid
+            ? await publishReel({ page, videoPath: onlyPath, caption: finalCaption, coverPath: null, onProgress })
+            : await publishImage({ page, imagePath: onlyPath, caption: finalCaption, onProgress });
+        } else {
+          throw new Error('Carousel has no publishable slides remaining after filtering');
+        }
       } else {
         let singleImgPath = mediaPaths[0];
         if (!isInfluencerPage && singleImgPath) {

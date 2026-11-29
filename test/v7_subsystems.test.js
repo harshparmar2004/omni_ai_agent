@@ -918,6 +918,39 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       assert.strictEqual(whiteRes.slideReports[0].themeRecolor.mode, 'all_white_keyword_highlight');
       assert.strictEqual(whiteRes.slideReports[0].themeRecolor.targetHex, '#CCFF00');
       assert.ok(whiteRes.slideReports[0].themeRecolor.words.length >= 2, 'Must highlight >= 2 editorial power words');
+
+      // Universal Trailing Competitor Promo/Newsletter/App Outro Auto-Dropper proof (e.g. @evolving.ai Slide 19)
+      const cPromo = createCanvas(1080, 1350);
+      const ctxP = cPromo.getContext('2d');
+      ctxP.fillStyle = '#06090F';
+      ctxP.fillRect(0, 0, 1080, 1350);
+      ctxP.fillStyle = '#FFFFFF';
+      ctxP.font = '900 44px Arial';
+      ctxP.textAlign = 'left';
+      ctxP.fillText('EVOLVING AI INSIGHTS', 80, 140);
+      ctxP.font = '900 68px Arial';
+      ctxP.fillText('Join the #1 AI Newsletter', 80, 320);
+      ctxP.font = '700 42px Arial';
+      ctxP.fillText('120,000+ readers', 80, 500);
+      ctxP.fillText('Always free', 80, 590);
+      ctxP.fillText('Never miss a thing in AI', 80, 680);
+      ctxP.fillStyle = '#1890FF';
+      ctxP.fillRect(80, 1050, 440, 90);
+      ctxP.fillStyle = '#FFFFFF';
+      ctxP.font = '900 40px Arial';
+      ctxP.fillText('Subscribe for Free', 110, 1108);
+      ctxP.fillText('LINK IN BIO', 80, 1230);
+      const sPromoPath = path.join(tmpDir, 'slide_promo_outro.jpg');
+      fs.writeFileSync(sPromoPath, cPromo.toBuffer('image/jpeg'));
+
+      const promoFilterRes = await brandSwapCarouselSlides([s3Path, s2Path, sPromoPath], {
+        sourceUsername: 'evolving.ai',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'promo_filtered')
+      });
+      assert.strictEqual(promoFilterRes.droppedPromoSlides.length, 1, 'Trailing competitor newsletter/app promo slide MUST be auto-dropped');
+      assert.strictEqual(promoFilterRes.mediaPaths.length, 2, 'Genuine cover & content slide must be preserved after dropping promo slide');
+      assert.ok(promoFilterRes.droppedPromoSlides[0].score >= 8, 'Promo slide must score decisively high');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -937,10 +970,14 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.ok(finalCap.includes('resources') && finalCap.includes('criticised'));
     assert.ok(finalCap.includes('@cult.information'), 'Final caption must include destination page CTA');
 
-    // 4. Production Pipeline Wiring Check (jobWorker.js)
+    // 4. Production Pipeline Wiring Check (jobWorker.js, publisher.js mixed carousel, instagram_downloader.py GraphSidecar)
     const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jobWorker.js'), 'utf8');
     assert.ok(workerSrc.includes('brandSwapCarouselSlides'), 'jobWorker.js must invoke brandSwapCarouselSlides in production');
     assert.ok(workerSrc.includes("mediaType === 'carousel'") && workerSrc.includes("mediaType === 'image'"), 'jobWorker.js must cover both carousel and single image posts');
+    const pubSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'publisher.js'), 'utf8');
+    assert.ok(pubSrc.includes("media_type: 'VIDEO'") && pubSrc.includes('is_carousel_item: true'), 'publisher.js must support mixed photo+video carousels');
+    const dlPySrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'instagram_downloader.py'), 'utf8');
+    assert.ok(dlPySrc.includes('GraphSidecar') && dlPySrc.includes('edge_sidecar_to_children'), 'instagram_downloader.py must parse GraphSidecar carousels cleanly without hijacking as 1-video reel');
   });
 });
 
