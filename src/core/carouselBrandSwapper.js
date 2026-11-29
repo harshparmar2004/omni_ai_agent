@@ -461,12 +461,16 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
   }
 
   if (totalTinted >= 120) {
+    const blockY0 = Math.max(hy0, Math.min(...headlineWords.map(w => w.bbox.y0)) - 8);
+    const blockY1 = Math.min(H, Math.max(...headlineWords.map(w => w.bbox.y1)) + 8);
     return {
       recolored: true,
       mode: 'all_white_keyword_highlight',
       sourceHue: null,
       targetHex: themeAccent.hex,
       recoloredPx: totalTinted,
+      blockY0,
+      blockY1,
       words: selected.map(w => w.text)
     };
   }
@@ -549,6 +553,8 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
   let totalRecoloredPx = 0;
   let lastSourceHue = null;
   let matchedWords = [];
+  let minBlockY0 = H;
+  let maxBlockY1 = 0;
 
   for (const band of candidateBands) {
     if (band.sh < 80) continue;
@@ -654,6 +660,8 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         totalRecoloredPx += px;
         lastSourceHue = Math.round(primaryHue);
         matchedWords.push(...consistentColored.map(w => w.text));
+        minBlockY0 = Math.min(minBlockY0, blockY0);
+        maxBlockY1 = Math.max(maxBlockY1, blockY1);
       }
     }
   }
@@ -666,6 +674,8 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       sourceHue: lastSourceHue,
       targetHex: themeAccent.hex,
       recoloredPx: totalRecoloredPx,
+      blockY0: minBlockY0 < H ? minBlockY0 : Math.round(H * 0.62),
+      blockY1: maxBlockY1 > 0 ? maxBlockY1 : H,
       words: matchedWords
     };
   }
@@ -1145,9 +1155,11 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
   }
 
   zones.push(
-    { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: false },
+    { name: 'top_right_corner', sx: Math.round(W * 0.54), sy: 0, sw: W - Math.round(W * 0.54), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
+    { name: 'top_left_corner', sx: 0, sy: 0, sw: Math.round(W * 0.46), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
+    { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: true },
     { name: 'divider_band', sx: 0, sy: Math.round(H * 0.45), sw: W, sh: Math.round(H * 0.34), scale: 2.2, isolateBright: true },
-    { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.85), sw: W, sh: H - Math.round(H * 0.85), scale: 2.5, isolateBright: false }
+    { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.85), sw: W, sh: H - Math.round(H * 0.85), scale: 2.5, isolateBright: true }
   );
 
   const allMatches = [];
@@ -1160,9 +1172,10 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
     const ctx = c.getContext('2d');
     ctx.drawImage(img, z.sx, z.sy, z.sw, z.sh, 0, 0, outW, outH);
 
-    // Optional bright-white isolation pass for photographic divider-bar logos (Slide 1 & Slide 5)
+    // Multi-pass contrast isolation for white text over BOTH dark AND bright beige/grey photo backgrounds!
     const variants = [c.toBuffer('image/png')];
     if (z.isolateBright) {
+      // Pass 1: Standard bright-white isolation (dark/medium photo backgrounds)
       const c2 = createCanvas(outW, outH);
       const ctx2 = c2.getContext('2d');
       ctx2.drawImage(c, 0, 0);
@@ -1171,12 +1184,28 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
       for (let i = 0; i < d.length; i += 4) {
         const luma = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
         const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
-        // Isolate crisp pure-white text (high luma, low saturation) onto clean black background for Tesseract
         const v = (luma > 205 && sat < 45) ? 0 : 255;
         d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
       }
       ctx2.putImageData(id, 0, 0);
       variants.push(c2.toBuffer('image/png'));
+
+      // Pass 2: Strict pure-white isolation (separates white corner watermarks from bright beige/grey walls!)
+      if (z.name.includes('corner') || z.name === 'top_bar' || z.name === 'bottom_bar') {
+        const c3 = createCanvas(outW, outH);
+        const ctx3 = c3.getContext('2d');
+        ctx3.drawImage(c, 0, 0);
+        const id3 = ctx3.getImageData(0, 0, outW, outH);
+        const d3 = id3.data;
+        for (let i = 0; i < d3.length; i += 4) {
+          const luma = d3[i] * 0.299 + d3[i + 1] * 0.587 + d3[i + 2] * 0.114;
+          const sat = Math.max(d3[i], d3[i + 1], d3[i + 2]) - Math.min(d3[i], d3[i + 1], d3[i + 2]);
+          const v = (luma > 228 && sat < 32) ? 0 : 255;
+          d3[i] = v; d3[i + 1] = v; d3[i + 2] = v; d3[i + 3] = 255;
+        }
+        ctx3.putImageData(id3, 0, 0);
+        variants.push(c3.toBuffer('image/png'));
+      }
     }
 
     for (const buf of variants) {
@@ -1673,24 +1702,50 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       const uiScale = Math.max(0.75, W / 1080);
 
       // Fast path for Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right):
-      // Expands outward pixel-accurately to swallow circular avatars + "AI" + blue checkmarks,
-      // erases with zero-seam gradient feathering, and draws ONE crisp brand lockup!
+      // - On 2-line profile headers (e.g. "[avatar] Evolving AI / @evolving.ai") OR uniform solid top/bottom bars:
+      //   expand outward pixel-accurately to swallow circular avatars + "AI" + blue checkmarks with zero-seam feathering.
+      // - On single-line wordmarks over detailed photographs (e.g. Slide 4 Netflix / Slide 9 Durov):
+      //   stay strictly tight to the wordmark bbox so adjacent photo elements (logos, hair, faces) are 100% untouched!
       if (det.isCornerCluster) {
-        const expanded = expandCornerHeaderBounds(fullImgData, W, H, box, uiScale);
-        const erased = buildSeamlessCornerErasePatch(fullImgData, W, H, expanded, uiScale);
-        ctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
+        const haloCheck = sampleHaloStats(fullImgData, W, H, box.x0, box.y0, box.x1, box.y1);
+        const shouldExpandForAvatar = Boolean(det.isProfileHeader || haloCheck.isSolid);
+        const expanded = shouldExpandForAvatar
+          ? expandCornerHeaderBounds(fullImgData, W, H, box, uiScale)
+          : {
+              x0: Math.max(0, box.x0 - Math.round(10 * uiScale)),
+              y0: Math.max(0, box.y0 - Math.round(7 * uiScale)),
+              x1: Math.min(W - 1, box.x1 + Math.round(10 * uiScale)),
+              y1: Math.min(H - 1, box.y1 + Math.round(7 * uiScale)),
+              expandedByAvatar: false
+            };
 
-        const isDarkBg = erased.meanLuma < 145;
+        let meanLuma = haloCheck.luma;
+        if (shouldExpandForAvatar) {
+          const erased = buildSeamlessCornerErasePatch(fullImgData, W, H, expanded, uiScale);
+          ctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
+          meanLuma = erased.meanLuma;
+        } else {
+          const tightBg = eraseRegionCleanly(ctx, W, H, expanded.x0, expanded.y0, expanded.x1, expanded.y1);
+          meanLuma = tightBg.luma;
+        }
+
+        const isDarkBg = meanLuma < 175;
         const isRight = centerX >= W * 0.50;
-        const useTwoLineHeader = Boolean((det.isProfileHeader || expanded.expandedByAvatar) && handleLabel);
+        const useTwoLineHeader = Boolean(det.isProfileHeader && handleLabel);
 
         ctx.save();
         ctx.textAlign = isRight ? 'right' : 'left';
         ctx.textBaseline = 'middle';
         const anchorX = isRight
-          ? Math.min(W - Math.round(22 * uiScale), expanded.x1 - Math.round(6 * uiScale))
-          : Math.max(Math.round(22 * uiScale), expanded.x0 + Math.round(6 * uiScale));
+          ? Math.min(W - Math.round(18 * uiScale), Math.max(box.x1, Math.round(W * 0.97)))
+          : Math.max(Math.round(18 * uiScale), box.x0);
         const midY = Math.round((expanded.y0 + expanded.y1) / 2);
+
+        if (!haloCheck.isSolid) {
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+          ctx.shadowBlur = Math.round(6 * uiScale);
+          ctx.shadowOffsetY = Math.round(1 * uiScale);
+        }
 
         if (useTwoLineHeader) {
           const titleSize = Math.round(25 * uiScale);
@@ -1703,8 +1758,8 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
           ctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
           ctx.fillText(handleLabel, anchorX, midY + Math.round(15 * uiScale));
         } else {
-          const fontSize = Math.max(Math.round(18 * uiScale), Math.min(Math.round(28 * uiScale), Math.round(boxH * 1.15)));
-          const tracking = Math.max(1.8 * uiScale, Math.round(fontSize * 0.10));
+          const fontSize = Math.max(Math.round(18 * uiScale), Math.min(Math.round(24 * uiScale), Math.round(boxH * 1.15)));
+          const tracking = Math.max(1.6 * uiScale, Math.round(fontSize * 0.10));
           ctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
           ctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
           drawTrackedText(ctx, rawBrandLabel, anchorX, centerY, tracking, isRight ? 'right' : 'left');
@@ -2245,27 +2300,32 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
       pctx.putImageData(stripImg, 0, stripTop);
       appliedDets.push(coverDividerDet);
       madeVisualChange = true;
-    } else if (isCoverSlide && options.recolorHeadlineAccent !== false) {
-      // Blind Video Cover without divider bar: if the bottom 40% is a static dark headline panel, theme-recolor ONLY that static panel!
-      const botStart = Math.round(H * 0.60);
-      if (isRegionTemporallyStatic(srcData, frame2Data, W, H, botStart, H)) {
-        const workCanvas = createCanvas(W, H);
-        const wctx = workCanvas.getContext('2d');
-        wctx.drawImage(img, 0, 0, W, H);
-        themeRecolor = await recolorEditorialHeadlineTheme(wctx, img, W, H, {
-          worker: localWorker,
-          page,
-          themeAccent
-        });
-        if (themeRecolor.recolored) {
-          const stripImg = wctx.getImageData(0, botStart, W, H - botStart);
+    } else if (options.recolorHeadlineAccent !== false) {
+      // ALL video slides (Cover AND Inner Slides 2..N!):
+      // Automatically detect static bottom editorial headlines (e.g. @technology blue highlights or @evolving.ai all-white headlines
+      // sitting below a framed moving video card!) and theme-recolor strictly that static headline block into our theme color (#CCFF00)!
+      const workCanvas = createCanvas(W, H);
+      const wctx = workCanvas.getContext('2d');
+      wctx.drawImage(img, 0, 0, W, H);
+      const candidateRecolor = await recolorEditorialHeadlineTheme(wctx, img, W, H, {
+        worker: localWorker,
+        page,
+        themeAccent
+      });
+      if (candidateRecolor.recolored) {
+        const blockTop = Math.max(Math.round(H * 0.50), (candidateRecolor.blockY0 || Math.round(H * 0.64)) - Math.round(8 * uiScale));
+        // Only overlay if the detected headline block is temporally static (never freezes moving full-screen video!)
+        if (isRegionTemporallyStatic(srcData, frame2Data, W, H, blockTop, H)) {
+          themeRecolor = candidateRecolor;
+          const stripH = H - blockTop;
+          const stripImg = wctx.getImageData(0, blockTop, W, stripH);
           const sd = stripImg.data;
-          const featherPx = Math.min(16, Math.round(14 * uiScale));
-          for (let y = 0; y < featherPx && y < (H - botStart); y++) {
+          const featherPx = Math.min(12, Math.round(10 * uiScale));
+          for (let y = 0; y < featherPx && y < stripH; y++) {
             const a = Math.round(((y + 1) / (featherPx + 1)) * 255);
             for (let x = 0; x < W; x++) sd[(y * W + x) * 4 + 3] = a;
           }
-          pctx.putImageData(stripImg, 0, botStart);
+          pctx.putImageData(stripImg, 0, blockTop);
           madeVisualChange = true;
         }
       }
@@ -2277,14 +2337,24 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     if (cornerDets.length > 0) {
       const mergedCorners = mergeCornerHeaderDetections(cornerDets, W, H);
       for (const mc of mergedCorners) {
-        const expanded = expandCornerHeaderBounds(srcData, W, H, mc.bbox, uiScale);
+        const haloCheck = sampleHaloStats(srcData, W, H, mc.bbox.x0, mc.bbox.y0, mc.bbox.x1, mc.bbox.y1);
+        const shouldExpand = Boolean(mc.isProfileHeader || haloCheck.isSolid);
+        const expanded = shouldExpand
+          ? expandCornerHeaderBounds(srcData, W, H, mc.bbox, uiScale)
+          : {
+              x0: Math.max(0, mc.bbox.x0 - Math.round(10 * uiScale)),
+              y0: Math.max(0, mc.bbox.y0 - Math.round(7 * uiScale)),
+              x1: Math.min(W - 1, mc.bbox.x1 + Math.round(10 * uiScale)),
+              y1: Math.min(H - 1, mc.bbox.y1 + Math.round(7 * uiScale)),
+              expandedByAvatar: false
+            };
         const erased = buildSeamlessCornerErasePatch(srcData, W, H, expanded, uiScale);
         pctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
 
         const isDarkBg = erased.meanLuma < 145;
         const centerX = (mc.bbox.x0 + mc.bbox.x1) / 2;
         const isRight = centerX >= W * 0.50;
-        const useTwoLineHeader = Boolean((mc.isProfileHeader || expanded.expandedByAvatar) && handleLabel);
+        const isTwoLine = Boolean(mc.isProfileHeader && handleLabel);
 
         const anchorX = isRight
           ? Math.min(W - Math.round(20 * uiScale), expanded.x1 - Math.round(6 * uiScale))
@@ -2295,7 +2365,7 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         pctx.textAlign = isRight ? 'right' : 'left';
         pctx.textBaseline = 'middle';
 
-        if (useTwoLineHeader) {
+        if (isTwoLine) {
           const titleSize = Math.round(24 * uiScale);
           const handleSize = Math.round(17 * uiScale);
           pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
@@ -2306,10 +2376,11 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
           pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
           pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
         } else {
-          const fontSize = Math.round(22 * uiScale);
+          const fontSize = Math.round(21 * uiScale);
+          const tracking = Math.max(1.5 * uiScale, Math.round(fontSize * 0.10));
           pctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
           pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-          pctx.fillText(rawBrandLabel, anchorX, midY);
+          drawTrackedText(pctx, rawBrandLabel, anchorX, Math.round((mc.bbox.y0 + mc.bbox.y1) / 2), tracking, isRight ? 'right' : 'left');
         }
         pctx.restore();
       }

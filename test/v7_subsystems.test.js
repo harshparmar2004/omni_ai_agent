@@ -1017,6 +1017,44 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
         assert.strictEqual(vidCoverRes.recoloredCount, 1, 'Video-front cover slide must recolor blue accent to #CCFF00');
         assert.strictEqual(vidCoverRes.slideReports[0].isVideo, true);
         assert.ok(vidCoverRes.mediaPaths[0].endsWith('.mp4') && fs.existsSync(vidCoverRes.mediaPaths[0]), 'Output must be a valid .mp4 video');
+
+        // Inner Video Slide (Slide 2, isCoverSlide=false) with static blue bottom headline (e.g. DgVaZAtkyKi Slides 2,3,5,6,7,10)
+        const cInnerVid = createCanvas(1080, 1350);
+        const ctxIV = cInnerVid.getContext('2d');
+        ctxIV.fillStyle = '#000000';
+        ctxIV.fillRect(0, 0, 1080, 1350);
+        ctxIV.fillStyle = '#FFFFFF';
+        ctxIV.font = '900 22px Arial';
+        ctxIV.textAlign = 'right';
+        ctxIV.fillText('TECHNOLOGY', 1055, 28);
+        ctxIV.fillStyle = '#223344';
+        ctxIV.fillRect(60, 110, 960, 680);
+        ctxIV.font = '900 84px Arial';
+        ctxIV.textAlign = 'center';
+        ctxIV.fillStyle = '#FFFFFF';
+        ctxIV.fillText('MARK', 240, 940);
+        ctxIV.fillStyle = '#28AEFF';
+        ctxIV.fillText('ZUCKERBERG', 700, 940);
+        ctxIV.fillStyle = '#FFFFFF';
+        ctxIV.fillText('PLAYED GTA 6 LIVE', 540, 1060);
+        const innerJpg = path.join(tmpDir, 'inner_vid_frame.jpg');
+        fs.writeFileSync(innerJpg, cInnerVid.toBuffer('image/jpeg'));
+        const innerMp4 = path.join(tmpDir, 'slide_2_inner.mp4');
+        const ffInner = spawnSync('ffmpeg', [
+          '-y', '-loop', '1', '-i', innerJpg, '-t', '2',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+          innerMp4
+        ], { stdio: 'pipe', timeout: 25000 });
+        if (ffInner.status === 0 && fs.existsSync(innerMp4)) {
+          const innerRes = await brandSwapCarouselSlides([s1Path, innerMp4], {
+            sourceUsername: 'technology',
+            page: cultPage,
+            outputDir: path.join(tmpDir, 'inner_vid_out')
+          });
+          assert.strictEqual(innerRes.swappedCount, 2, 'Both Slide 1 cover and Slide 2 inner video must be swapped');
+          assert.strictEqual(innerRes.recoloredCount, 2, 'Slide 2 inner video static blue headline MUST also be recolored to #CCFF00');
+          assert.strictEqual(innerRes.slideReports[1].themeRecolor.targetHex, '#CCFF00');
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
