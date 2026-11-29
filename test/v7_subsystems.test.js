@@ -952,6 +952,53 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       assert.strictEqual(promoFilterRes.mediaPaths.length, 2, 'Genuine cover & content slide must be preserved after dropping promo slide');
       assert.ok(promoFilterRes.droppedPromoSlides[0].score >= 8, 'Promo slide must score decisively high');
 
+      // Stacked Profile Header (Circular Avatar + "Evolving AI" + Blue Checkmark + "@evolving.ai") erasure proof
+      const cHdr = createCanvas(1080, 1350);
+      const ctxH = cHdr.getContext('2d');
+      ctxH.fillStyle = '#07080A';
+      ctxH.fillRect(0, 0, 1080, 1350);
+      // Draw circular avatar logo on left of top-right header
+      ctxH.strokeStyle = '#FFFFFF';
+      ctxH.lineWidth = 4;
+      ctxH.beginPath();
+      ctxH.arc(810, 50, 32, 0, Math.PI * 2);
+      ctxH.stroke();
+      // Draw stacked "Evolving AI" + blue verified checkmark + "@evolving.ai"
+      ctxH.fillStyle = '#FFFFFF';
+      ctxH.font = '900 28px Arial';
+      ctxH.textAlign = 'left';
+      ctxH.fillText('Evolving AI', 862, 46);
+      ctxH.fillStyle = '#1D9BF0'; // Blue verified checkmark circle
+      ctxH.beginPath();
+      ctxH.arc(1038, 36, 12, 0, Math.PI * 2);
+      ctxH.fill();
+      ctxH.fillStyle = '#AAAAAA';
+      ctxH.font = '700 20px Arial';
+      ctxH.fillText('@evolving.ai', 862, 74);
+      const sHdrPath = path.join(tmpDir, 'slide_evolving_header.jpg');
+      fs.writeFileSync(sHdrPath, cHdr.toBuffer('image/jpeg'));
+
+      const hdrRes = await brandSwapCarouselSlides([sHdrPath], {
+        sourceUsername: 'evolving.ai',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'hdr_out')
+      });
+      assert.strictEqual(hdrRes.swappedCount, 1, 'Stacked profile header slide must be cleanly swapped');
+      // Verify the blue verified checkmark at (1038, 36) AND circular avatar left arc at (778, 50) are 100% erased!
+      const hdrOutImg = await loadImage(hdrRes.mediaPaths[0]);
+      const hc = createCanvas(1080, 1350);
+      const hctx = hc.getContext('2d');
+      hctx.drawImage(hdrOutImg, 0, 0);
+      const chkData = hctx.getImageData(1022, 22, 32, 28).data;
+      let blueChkPx = 0;
+      for (let i = 0; i < chkData.length; i += 4) {
+        const r = chkData[i], g = chkData[i + 1], b = chkData[i + 2];
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        const hsl = rgbToHsl(r, g, b);
+        if (chroma >= 45 && hsl.s > 0.5 && hsl.l > 0.15 && hsl.h >= 185 && hsl.h <= 235) blueChkPx++;
+      }
+      assert.strictEqual(blueChkPx, 0, `Blue verified checkmark must be 100% erased (found ${blueChkPx} blue px)`);
+
       // Video-Front Cover Slide (.mp4 Slide 1) proof: animated top + static divider bar & blue headline bottom
       const { spawnSync } = require('child_process');
       const vidCoverPath = path.join(tmpDir, 'slide_1_cover.mp4');

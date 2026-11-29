@@ -1320,6 +1320,276 @@ function detectStandaloneDividerBarLockup(imgData, W, H, dividerRows) {
 }
 
 /**
+ * Groups stacked/adjacent corner detections (e.g. "Evolving" + "@evolving.ai" in top-right or top-left)
+ * into ONE clean corner cluster so we never stamp our brand twice and always erase the full avatar + name + checkmark.
+ */
+function mergeCornerHeaderDetections(detections, W, H) {
+  const cornerGroups = new Map();
+  const nonCorner = [];
+
+  for (const det of detections) {
+    const b = det.bbox;
+    const isTop = b.y1 <= H * 0.16;
+    const isBot = b.y0 >= H * 0.85;
+    if (!isTop && !isBot) {
+      nonCorner.push(det);
+      continue;
+    }
+    const cx = (b.x0 + b.x1) / 2;
+    const horiz = cx >= W * 0.50 ? 'right' : 'left';
+    const vert = isTop ? 'top' : 'bottom';
+    const key = `${vert}_${horiz}`;
+    if (!cornerGroups.has(key)) cornerGroups.set(key, []);
+    cornerGroups.get(key).push(det);
+  }
+
+  const mergedCorners = [];
+  for (const [key, list] of cornerGroups.entries()) {
+    const minX = Math.min(...list.map(d => d.bbox.x0));
+    const minY = Math.min(...list.map(d => d.bbox.y0));
+    const maxX = Math.max(...list.map(d => d.bbox.x1));
+    const maxY = Math.max(...list.map(d => d.bbox.y1));
+    const hasAtHandle = list.some(d => /@/.test(String(d.text || '')));
+    mergedCorners.push({
+      zone: list[0].zone,
+      cornerKey: key,
+      text: list.map(d => d.text).join(' / '),
+      score: Math.max(...list.map(d => d.score)),
+      isCornerCluster: true,
+      isProfileHeader: list.length >= 2 || hasAtHandle,
+      subCount: list.length,
+      bbox: { x0: minX, y0: minY, x1: maxX, y1: maxY }
+    });
+  }
+
+  return [...nonCorner, ...mergedCorners];
+}
+
+/**
+ * Pixel-accurate outward expansion from a corner text detection to capture the ENTIRE profile header cluster:
+ * circular profile avatar logo (left), short second word like "AI", blue verified checkmark (right),
+ * and full avatar ring / @handle line (top & bottom) — works cleanly in top-left, top-right, bottom-left, bottom-right.
+ */
+function expandCornerHeaderBounds(imgData, W, H, box, uiScale = 1.0) {
+  const isTop = box.y1 <= H * 0.20;
+  const maxBarY = isTop ? Math.round(H * 0.16) : H - 1;
+  const minBarY = isTop ? 0 : Math.round(H * 0.84);
+
+  // Sample local clean background color from a strip directly inside the corner bar away from the text
+  const bgSampleY = isTop
+    ? Math.min(maxBarY, box.y1 + Math.round(34 * uiScale))
+    : Math.max(minBarY, box.y0 - Math.round(34 * uiScale));
+
+  const bgRs = [], bgGs = [], bgBs = [];
+  const sampleX0 = Math.max(0, box.x0 - Math.round(140 * uiScale));
+  const sampleX1 = Math.min(W - 1, box.x1 + Math.round(140 * uiScale));
+  for (let x = sampleX0; x <= sampleX1; x += 4) {
+    const p = (bgSampleY * W + x) * 4;
+    bgRs.push(imgData[p]);
+    bgGs.push(imgData[p + 1]);
+    bgBs.push(imgData[p + 2]);
+  }
+  bgRs.sort((a, b) => a - b);
+  bgGs.sort((a, b) => a - b);
+  bgBs.sort((a, b) => a - b);
+  const mid = Math.floor(bgRs.length / 2);
+  const bgR = bgRs[mid] ?? 0;
+  const bgG = bgGs[mid] ?? 0;
+  const bgB = bgBs[mid] ?? 0;
+
+  const isForeground = (x, y) => {
+    const ix = Math.max(0, Math.min(W - 1, x));
+    const iy = Math.max(0, Math.min(H - 1, y));
+    const p = (iy * W + ix) * 4;
+    const dr = Math.abs(imgData[p] - bgR);
+    const dg = Math.abs(imgData[p + 1] - bgG);
+    const db = Math.abs(imgData[p + 2] - bgB);
+    return (dr + dg + db) > 54; // Detects white text, circular avatar borders, [AI] boxes, blue verified checkmarks
+  };
+
+  // Vertical search band generous enough to catch circular avatars centered beside the text
+  const scanY0 = Math.max(minBarY, box.y0 - Math.round(28 * uiScale));
+  const scanY1 = Math.min(maxBarY, box.y1 + Math.round(34 * uiScale));
+  const maxGapX = Math.max(22, Math.round(32 * uiScale));
+  const maxHorizExpand = Math.round(W * 0.24);
+
+  // Scan LEFT to swallow circular profile avatar logo
+  let x0 = box.x0;
+  let gap = 0;
+  const minScanX = Math.max(0, box.x0 - maxHorizExpand);
+  for (let x = box.x0 - 1; x >= minScanX; x--) {
+    let colHits = 0;
+    for (let y = scanY0; y <= scanY1; y += 2) {
+      if (isForeground(x, y)) colHits++;
+    }
+    if (colHits >= 2) {
+      x0 = x;
+      gap = 0;
+    } else {
+      gap++;
+      if (gap > maxGapX) break;
+    }
+  }
+
+  // Scan RIGHT to swallow "AI", blue verified checkmark, or right-side avatar
+  let x1 = box.x1;
+  gap = 0;
+  const maxScanX = Math.min(W - 1, box.x1 + maxHorizExpand);
+  for (let x = box.x1 + 1; x <= maxScanX; x++) {
+    let colHits = 0;
+    for (let y = scanY0; y <= scanY1; y += 2) {
+      if (isForeground(x, y)) colHits++;
+    }
+    if (colHits >= 2) {
+      x1 = x;
+      gap = 0;
+    } else {
+      gap++;
+      if (gap > maxGapX) break;
+    }
+  }
+
+  // Scan UP & DOWN across [x0..x1] to catch top/bottom circumference of circular avatar + @handle underneath
+  let y0 = box.y0;
+  gap = 0;
+  const maxGapY = Math.max(8, Math.round(12 * uiScale));
+  for (let y = box.y0 - 1; y >= Math.max(minBarY, box.y0 - Math.round(48 * uiScale)); y--) {
+    let rowHits = 0;
+    for (let x = x0; x <= x1; x += 2) {
+      if (isForeground(x, y)) rowHits++;
+    }
+    if (rowHits >= 2) {
+      y0 = y;
+      gap = 0;
+    } else {
+      gap++;
+      if (gap > maxGapY) break;
+    }
+  }
+
+  let y1 = box.y1;
+  gap = 0;
+  for (let y = box.y1 + 1; y <= Math.min(maxBarY, box.y1 + Math.round(52 * uiScale)); y++) {
+    let rowHits = 0;
+    for (let x = x0; x <= x1; x += 2) {
+      if (isForeground(x, y)) rowHits++;
+    }
+    if (rowHits >= 2) {
+      y1 = y;
+      gap = 0;
+    } else {
+      gap++;
+      if (gap > maxGapY) break;
+    }
+  }
+
+  // Pad MUST exceed the alpha-feather width so avatars & verified checkmarks sit 100% inside the opaque core!
+  const pad = Math.round(24 * uiScale);
+  return {
+    x0: Math.max(0, x0 - pad),
+    y0: Math.max(0, y0 - pad),
+    x1: Math.min(W - 1, x1 + pad),
+    y1: Math.min(H - 1, y1 + pad),
+    expandedByAvatar: (box.x0 - x0) > Math.round(42 * uiScale) || (x1 - box.x1) > Math.round(42 * uiScale)
+  };
+}
+
+/**
+ * Erases a corner cluster cleanly onto a target canvas (either directly on a photo canvas OR as a soft-feathered
+ * transparent PNG patch for video overlay) using smooth per-pixel perimeter interpolation — ZERO rectangular box seam!
+ */
+function buildSeamlessCornerErasePatch(srcData, W, H, bounds, uiScale = 1.0) {
+  const x0 = Math.max(0, Math.floor(bounds.x0));
+  const y0 = Math.max(0, Math.floor(bounds.y0));
+  const x1 = Math.min(W - 1, Math.ceil(bounds.x1));
+  const y1 = Math.min(H - 1, Math.ceil(bounds.y1));
+  const rw = Math.max(1, x1 - x0 + 1);
+  const rh = Math.max(1, y1 - y0 + 1);
+
+  const { createCanvas } = require('@napi-rs/canvas');
+  const patch = createCanvas(rw, rh);
+  const pctx = patch.getContext('2d');
+  const outImg = pctx.createImageData(rw, rh);
+  const out = outImg.data;
+
+  // Determine which perimeter sides are inside the image vs flush against frame edge
+  const hasLeft = x0 > 6;
+  const hasRight = x1 < W - 7;
+  const hasTop = y0 > 6;
+  const hasBot = y1 < H - 7;
+
+  const leftSampleX = Math.max(0, x0 - 4);
+  const rightSampleX = Math.min(W - 1, x1 + 4);
+  const topSampleY = Math.max(0, y0 - 4);
+  const botSampleY = Math.min(H - 1, y1 + 4);
+
+  const sampleAvg = (cx, cy) => {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const sx = Math.max(0, Math.min(W - 1, cx + dx));
+        const sy = Math.max(0, Math.min(H - 1, cy + dy));
+        const p = (sy * W + sx) * 4;
+        r += srcData[p]; g += srcData[p + 1]; b += srcData[p + 2]; n++;
+      }
+    }
+    return [r / n, g / n, b / n];
+  };
+
+  const feather = Math.max(8, Math.round(14 * uiScale));
+  let lumaSum = 0;
+
+  for (let ly = 0; ly < rh; ly++) {
+    const gy = y0 + ly;
+    const ty = rh > 1 ? ly / (rh - 1) : 0.5;
+    const leftC = hasLeft ? sampleAvg(leftSampleX, gy) : null;
+    const rightC = hasRight ? sampleAvg(rightSampleX, gy) : null;
+
+    for (let lx = 0; lx < rw; lx++) {
+      const gx = x0 + lx;
+      const tx = rw > 1 ? lx / (rw - 1) : 0.5;
+      const topC = hasTop ? sampleAvg(gx, topSampleY) : null;
+      const botC = hasBot ? sampleAvg(gx, botSampleY) : null;
+
+      // Inverse-distance weighted blend of every available clean perimeter edge -> follows diagonal gradients seamlessly!
+      let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+      if (leftC) { const w = 1 / Math.pow(tx + 0.08, 1.4); rSum += leftC[0] * w; gSum += leftC[1] * w; bSum += leftC[2] * w; wSum += w; }
+      if (rightC) { const w = 1 / Math.pow((1 - tx) + 0.08, 1.4); rSum += rightC[0] * w; gSum += rightC[1] * w; bSum += rightC[2] * w; wSum += w; }
+      if (topC) { const w = 1 / Math.pow(ty + 0.08, 1.4); rSum += topC[0] * w; gSum += topC[1] * w; bSum += topC[2] * w; wSum += w; }
+      if (botC) { const w = 1 / Math.pow((1 - ty) + 0.08, 1.4); rSum += botC[0] * w; gSum += botC[1] * w; bSum += botC[2] * w; wSum += w; }
+
+      const rr = wSum > 0 ? Math.round(rSum / wSum) : 0;
+      const gg = wSum > 0 ? Math.round(gSum / wSum) : 0;
+      const bb = wSum > 0 ? Math.round(bSum / wSum) : 0;
+      lumaSum += rr * 0.299 + gg * 0.587 + bb * 0.114;
+
+      // Soft alpha feather strictly on interior borders (edges flush with image boundary stay alpha=255)
+      let alpha = 1.0;
+      if (hasLeft && lx < feather) alpha = Math.min(alpha, (lx + 1) / (feather + 1));
+      if (hasRight && (rw - 1 - lx) < feather) alpha = Math.min(alpha, (rw - lx) / (feather + 1));
+      if (hasTop && ly < feather) alpha = Math.min(alpha, (ly + 1) / (feather + 1));
+      if (hasBot && (rh - 1 - ly) < feather) alpha = Math.min(alpha, (rh - ly) / (feather + 1));
+
+      const o = (ly * rw + lx) * 4;
+      out[o] = rr;
+      out[o + 1] = gg;
+      out[o + 2] = bb;
+      out[o + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  pctx.putImageData(outImg, 0, 0);
+  return {
+    patchCanvas: patch,
+    x0,
+    y0,
+    rw,
+    rh,
+    meanLuma: lumaSum / Math.max(1, rw * rh)
+  };
+}
+
+/**
  * Performs complete competitor-brand erasure and native destination-brand replacement on a single carousel/photo slide.
  */
 async function brandSwapSingleSlide(imagePath, options = {}) {
@@ -1387,15 +1657,61 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       if (geomLockup) detections.push(geomLockup);
     }
 
+    // Merge stacked/adjacent corner detections (e.g. "Evolving" + "@evolving.ai") into ONE clean profile-header cluster
+    const mergedDetections = mergeCornerHeaderDetections(detections, W, H);
+    const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
+
     let detectedDividerInfo = null;
     let detectedHeadlineAnchorY = null;
 
-    for (const det of detections) {
+    for (const det of mergedDetections) {
       const box = det.bbox;
       const boxW = Math.max(20, box.x1 - box.x0);
       const boxH = Math.max(12, box.y1 - box.y0);
       const centerX = (box.x0 + box.x1) / 2;
       const centerY = (box.y0 + box.y1) / 2;
+      const uiScale = Math.max(0.75, W / 1080);
+
+      // Fast path for Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right):
+      // Expands outward pixel-accurately to swallow circular avatars + "AI" + blue checkmarks,
+      // erases with zero-seam gradient feathering, and draws ONE crisp brand lockup!
+      if (det.isCornerCluster) {
+        const expanded = expandCornerHeaderBounds(fullImgData, W, H, box, uiScale);
+        const erased = buildSeamlessCornerErasePatch(fullImgData, W, H, expanded, uiScale);
+        ctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
+
+        const isDarkBg = erased.meanLuma < 145;
+        const isRight = centerX >= W * 0.50;
+        const useTwoLineHeader = Boolean((det.isProfileHeader || expanded.expandedByAvatar) && handleLabel);
+
+        ctx.save();
+        ctx.textAlign = isRight ? 'right' : 'left';
+        ctx.textBaseline = 'middle';
+        const anchorX = isRight
+          ? Math.min(W - Math.round(22 * uiScale), expanded.x1 - Math.round(6 * uiScale))
+          : Math.max(Math.round(22 * uiScale), expanded.x0 + Math.round(6 * uiScale));
+        const midY = Math.round((expanded.y0 + expanded.y1) / 2);
+
+        if (useTwoLineHeader) {
+          const titleSize = Math.round(25 * uiScale);
+          const handleSize = Math.round(18 * uiScale);
+          ctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          ctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
+          ctx.fillText(rawBrandLabel, anchorX, midY - Math.round(11 * uiScale));
+
+          ctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          ctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
+          ctx.fillText(handleLabel, anchorX, midY + Math.round(15 * uiScale));
+        } else {
+          const fontSize = Math.max(Math.round(18 * uiScale), Math.min(Math.round(28 * uiScale), Math.round(boxH * 1.15)));
+          const tracking = Math.max(1.8 * uiScale, Math.round(fontSize * 0.10));
+          ctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          ctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
+          drawTrackedText(ctx, rawBrandLabel, anchorX, centerY, tracking, isRight ? 'right' : 'left');
+        }
+        ctx.restore();
+        continue;
+      }
 
       // Check for flanking horizontal divider bar (e.g. ────── TECHNOLOGY ────── or ────── EVOLVING [AI] ──────)
       const divider = detectDividerBarAroundBox(fullImgData, W, H, box);
@@ -1411,9 +1727,6 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
         // Centered brand wordmark sitting above an editorial outro/cover headline block (e.g. Slide 5)
         detectedHeadlineAnchorY = box.y1;
       }
-
-      // Scale visual metrics cleanly for both standard 1080x1350 and ultra-HD 2160x2700 slides
-      const uiScale = Math.max(0.75, W / 1080);
 
       // Erase competitor wordmark + any adjacent boxed badge/icon cleanly across the entire divider center gap!
       const padX = Math.max(Math.round(10 * uiScale), Math.round(boxH * 0.45));
@@ -1958,42 +2271,47 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
       }
     }
 
-    // 2. Handle Corner Profile Headers / Watermarks (top 16% or bottom 14%, e.g. "[avatar] Evolving AI @evolving.ai")
+    // 2. Handle Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right)
+    // Uses pixel-accurate outward expansion (swallows circular avatar + "AI" + blue checkmark)
+    // AND zero-seam gradient-feathered patch so ZERO rectangular edit box appears over diagonal dark backgrounds!
     if (cornerDets.length > 0) {
-      let minX = Math.min(...cornerDets.map(d => d.bbox.x0));
-      let minY = Math.min(...cornerDets.map(d => d.bbox.y0));
-      let maxX = Math.max(...cornerDets.map(d => d.bbox.x1));
-      let maxY = Math.max(...cornerDets.map(d => d.bbox.y1));
+      const mergedCorners = mergeCornerHeaderDetections(cornerDets, W, H);
+      for (const mc of mergedCorners) {
+        const expanded = expandCornerHeaderBounds(srcData, W, H, mc.bbox, uiScale);
+        const erased = buildSeamlessCornerErasePatch(srcData, W, H, expanded, uiScale);
+        pctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
 
-      const centerX = (minX + maxX) / 2;
-      const isTopRight = centerX >= W * 0.50;
-      const blockH = Math.max(18, maxY - minY);
+        const isDarkBg = erased.meanLuma < 145;
+        const centerX = (mc.bbox.x0 + mc.bbox.x1) / 2;
+        const isRight = centerX >= W * 0.50;
+        const useTwoLineHeader = Boolean((mc.isProfileHeader || expanded.expandedByAvatar) && handleLabel);
 
-      const coverX0 = isTopRight ? Math.max(0, Math.min(minX - Math.round(W * 0.13), Math.round(W * 0.66))) : Math.max(0, minX - Math.round(W * 0.10));
-      const coverX1 = isTopRight ? W : Math.min(W, maxX + Math.round(W * 0.14));
-      const coverY0 = Math.max(0, minY - Math.round(blockH * 0.65));
-      const coverY1 = Math.min(H, maxY + Math.round(blockH * 1.15));
+        const anchorX = isRight
+          ? Math.min(W - Math.round(20 * uiScale), expanded.x1 - Math.round(6 * uiScale))
+          : Math.max(Math.round(20 * uiScale), expanded.x0 + Math.round(6 * uiScale));
+        const midY = Math.round((expanded.y0 + expanded.y1) / 2);
 
-      const bgStats = sampleHaloStats(srcData, W, H, coverX0, coverY0, coverX1, coverY1);
-      const isDarkBg = bgStats.luma < 145;
-      pctx.fillStyle = isDarkBg ? `rgb(${Math.min(24, bgStats.r)}, ${Math.min(24, bgStats.g)}, ${Math.min(24, bgStats.b)})` : `rgb(${bgStats.r}, ${bgStats.g}, ${bgStats.b})`;
-      pctx.fillRect(coverX0, coverY0, coverX1 - coverX0, coverY1 - coverY0);
+        pctx.save();
+        pctx.textAlign = isRight ? 'right' : 'left';
+        pctx.textBaseline = 'middle';
 
-      const titleSize = Math.round(24 * uiScale);
-      const handleSize = Math.round(17 * uiScale);
-      const anchorX = isTopRight ? (W - Math.round(20 * uiScale)) : Math.round(20 * uiScale);
-      const midY = Math.round((coverY0 + coverY1) / 2);
+        if (useTwoLineHeader) {
+          const titleSize = Math.round(24 * uiScale);
+          const handleSize = Math.round(17 * uiScale);
+          pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
+          pctx.fillText(rawBrandLabel, anchorX, midY - Math.round(10 * uiScale));
 
-      pctx.textAlign = isTopRight ? 'right' : 'left';
-      pctx.textBaseline = 'middle';
-      pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-      pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-      pctx.fillText(rawBrandLabel, anchorX, handleLabel ? (midY - Math.round(10 * uiScale)) : midY);
-
-      if (handleLabel) {
-        pctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
-        pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
-        pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
+          pctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
+          pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
+        } else {
+          const fontSize = Math.round(22 * uiScale);
+          pctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+          pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
+          pctx.fillText(rawBrandLabel, anchorX, midY);
+        }
+        pctx.restore();
       }
 
       appliedDets.push(...cornerDets);
