@@ -662,14 +662,14 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.strictEqual(resolvePageTheme('news'), 'news_broadcast');
     assert.strictEqual(resolvePageTheme({}, 'news_broadcast'), 'news_broadcast');
 
-    // 3. News Overlay Generation (Dainik Bhaskar broadcast template)
+    // 3. News Overlay Generation (ABP News TV broadcast template)
     const overlayPath = await generateNewsBroadcastOverlay('dainik_news24', {
       hookHeadline: '**Jensen Huang** Returns Into Office As **CEO** Of NVIDIA Board',
       pageName: 'Dainik News 24',
-      cardX: 0,
-      cardY: 540,
-      cardW: 1080,
-      cardH: 880
+      cardX: 82,
+      cardY: 608,
+      cardW: 916,
+      cardH: 1004
     });
     assert.ok(fs.existsSync(overlayPath), 'News broadcast overlay PNG must exist on disk');
     const stats = fs.statSync(overlayPath);
@@ -679,10 +679,10 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     const delegatedOverlay = await generateFeedPostOverlay('dainik_news24', {
       theme: 'news_broadcast',
       hookHeadline: 'Historic Leadership Announcement In Special Broadcast',
-      cardX: 0,
-      cardY: 540,
-      cardW: 1080,
-      cardH: 880
+      cardX: 82,
+      cardY: 608,
+      cardW: 916,
+      cardH: 1004
     });
     assert.ok(fs.existsSync(delegatedOverlay), 'Delegated news overlay must exist');
 

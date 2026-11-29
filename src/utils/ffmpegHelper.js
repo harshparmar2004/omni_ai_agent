@@ -9,9 +9,11 @@ try {
   const boldPath = path.join(fontsDir, 'Roboto-Bold.ttf');
   const medPath = path.join(fontsDir, 'Roboto-Medium.ttf');
   const blackPath = path.join(fontsDir, 'Roboto-Black.ttf');
+  const devaPath = path.join(fontsDir, 'NotoSansDevanagari-Bold.ttf');
   if (fs.existsSync(boldPath)) GlobalFonts.registerFromPath(boldPath, 'RobotoBold');
   if (fs.existsSync(medPath)) GlobalFonts.registerFromPath(medPath, 'RobotoMedium');
   if (fs.existsSync(blackPath)) GlobalFonts.registerFromPath(blackPath, 'RobotoBlack');
+  if (fs.existsSync(devaPath)) GlobalFonts.registerFromPath(devaPath, 'Noto Sans Devanagari');
 } catch (_) {}
 
 /**
@@ -2635,14 +2637,13 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
 }
 
 /**
- * Generates Dedicated Dainik Bhaskar Style Broadcast News Frame Overlay
- * Features:
- * - 1080x1920 broadcast canvas with deep obsidian backdrop and ambient crimson studio spotlight
- * - Centered cutout for speeches & press conferences with 3px crimson studio border and gold registration L-brackets
- * - Live Breaking News indicator pill: [ 🔴 BREAKING NEWS • SPECIAL REPORT ]
- * - Channel Header: Dainik News 24 brand avatar, gold/crimson dual rings, channel name, Instagram verified blue checkmark, @handle
- * - Impactful Headline with Golden-Yellow (#FFD700) keyword accents & dynamic single-line/anti-orphan typography
- * - Bottom broadcast lower-third ticker ribbon (Dainik Bhaskar style) with [LIVE 24×7] gold pill & ground report ticker
+ * Generates Dedicated ABP News TV Style Broadcast Reel Frame Overlay
+ * Inspired by @abpnewstv's iconic 9:16 vertical news reel architecture:
+ * - Light cool-grey studio backdrop (#EAECEF–#F4F5F7) with subtle geometric broadcast accents (top-left diagonal-striped circle, faint corner polygons & dot-grid clusters)
+ * - Top Brand Lockup: [Brand Avatar / Mark] [Page Name in Broadcast Red] [Solid Crimson LIVE Box]
+ * - Signature Crimson-Red Rounded-Rectangle Headline Card (~91% width, soft shadow, bold centered pure-white 2–3 line headline)
+ * - Central Inset Rounded-Corner Video Cutout (~85% width x ~52% height, 44px radius) framed with a crisp vibrant crimson border
+ * - Bottom centered brand/handle capsule pill bisected by a thin light-grey rule + full-width edge-to-edge solid red accent stripe above Instagram's safe bottom margin
  */
 async function generateNewsBroadcastOverlay(handle, options = {}) {
   const cleanHandle = (handle || options.page?.handle || 'dainik_news24').replace(/^@+/, '');
@@ -2661,12 +2662,16 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
     }
   }
   const hookHeadline = rawHookCandidate;
-  const {
-    cardX = 0,
-    cardY = 540,
-    cardW = 1080,
-    cardH = 880
-  } = options;
+
+  // Authentic ABP News TV Reel Proportions (1080x1920)
+  // Inset rounded-rectangle video cutout (~84.8% width x ~52.3% height)
+  const cardW = options.cardW !== undefined ? Math.min(options.cardW, 950) : 916;
+  const cardH = options.cardH !== undefined ? Math.min(options.cardH, 1040) : 1004;
+  const cardX = options.cardX !== undefined && options.cardW !== undefined && options.cardW <= 950
+    ? options.cardX
+    : Math.round((1080 - cardW) / 2);
+  const cardY = options.cardY !== undefined && options.cardY >= 575 ? options.cardY : 608;
+  const cardRadius = options.cardRadius !== undefined ? options.cardRadius : 44;
 
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
   const width = 1080;
@@ -2674,123 +2679,96 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  // 1. Deep Obsidian Studio Backdrop (#0B0608 to #14080B)
-  ctx.fillStyle = '#0B0608';
+  const brandRed = '#E20B17';
+  const brandRedDark = '#C60713';
+  const fontStack = '"RobotoBold", "Nirmala UI", "Noto Sans Devanagari", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+
+  // 1. Light Cool-Grey Studio Newsroom Backdrop (#F3F4F6 -> #E8EAEE -> #EFEFF2)
+  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+  bgGrad.addColorStop(0, '#F3F4F6');
+  bgGrad.addColorStop(0.5, '#EAECEF');
+  bgGrad.addColorStop(1, '#F0F1F4');
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Ambient Studio Glow & Vignette (Crimson Broadcast Aesthetics)
-  const topSpot = ctx.createRadialGradient(width / 2, 280, 50, width / 2, 280, 560);
-  topSpot.addColorStop(0, 'rgba(210, 24, 38, 0.28)');
-  topSpot.addColorStop(0.5, 'rgba(150, 15, 25, 0.14)');
-  topSpot.addColorStop(1, 'rgba(11, 6, 8, 0)');
-  ctx.fillStyle = topSpot;
-  ctx.fillRect(0, 0, width, 750);
-
-  const bottomSpot = ctx.createRadialGradient(width / 2, 1650, 40, width / 2, 1650, 500);
-  bottomSpot.addColorStop(0, 'rgba(218, 165, 32, 0.16)');
-  bottomSpot.addColorStop(0.6, 'rgba(180, 20, 30, 0.08)');
-  bottomSpot.addColorStop(1, 'rgba(11, 6, 8, 0)');
-  ctx.fillStyle = bottomSpot;
-  ctx.fillRect(0, 1400, width, 520);
-
-  // Broadcast Studio Horizontal Line Accents
+  // 2. Subtle Broadcast Geometric Studio Accents (ABP News Signature Texture)
+  // 2A. Top-Left Diagonal-Striped Circle
   ctx.save();
-  ctx.strokeStyle = 'rgba(210, 24, 38, 0.25)';
-  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(40, 85);
-  ctx.lineTo(width - 40, 85);
+  ctx.arc(40, 120, 235, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = 11;
+  for (let i = -300; i < 420; i += 24) {
+    ctx.beginPath();
+    ctx.moveTo(i, -40);
+    ctx.lineTo(i + 340, 380);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 2B. Top-Right Subtle Angled Facet / Polygon
+  ctx.save();
+  ctx.fillStyle = 'rgba(218, 222, 230, 0.45)';
+  ctx.beginPath();
+  ctx.moveTo(790, 0);
+  ctx.lineTo(1080, 0);
+  ctx.lineTo(1080, 410);
+  ctx.lineTo(665, 250);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2C. Mid-Right & Lower-Right Faint Dot-Grid Halftone Clusters
+  ctx.save();
+  ctx.fillStyle = 'rgba(196, 202, 212, 0.50)';
+  for (let gx = 910; gx <= 1054; gx += 18) {
+    for (let gy = 310; gy <= 520; gy += 18) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (let gx = 770; gx <= 1040; gx += 18) {
+    for (let gy = 1615; gy <= 1765; gy += 18) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // 2D. Bottom-Left Subtle Geometric Triangle + White Outline Accent
+  ctx.save();
+  ctx.fillStyle = 'rgba(222, 226, 234, 0.55)';
+  ctx.beginPath();
+  ctx.moveTo(0, 1520);
+  ctx.lineTo(295, 1785);
+  ctx.lineTo(0, 1850);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(64, 1740);
+  ctx.lineTo(156, 1625);
+  ctx.lineTo(248, 1740);
+  ctx.closePath();
   ctx.stroke();
   ctx.restore();
 
-  // 3. Clear Video Cutout where the speech/event video plays
-  ctx.clearRect(cardX, cardY, cardW, cardH);
+  // 3. Headline Banner Geometry (Wider than video cutout: ~91.5% width)
+  const bannerW = 988;
+  const bannerX = Math.round((width - bannerW) / 2); // 46px
+  const bannerGapAboveVideo = 28;
+  const bannerBottomY = cardY - bannerGapAboveVideo; // 580px
+  const bannerH = Math.min(344, Math.max(270, bannerBottomY - 232)); // 344px
+  const bannerY = bannerBottomY - bannerH; // 236px
+  const bannerRadius = 44;
 
-  // 4. Broadcast Framing around Video Cutout
-  ctx.save();
-  ctx.strokeStyle = '#C41424';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(cardX, cardY, cardW, cardH);
-
-  // Golden Camera Viewfinder Registration Corner Brackets
-  const bracketLen = 36;
-  const bracketThick = 4;
-  ctx.strokeStyle = '#FFD700';
-  ctx.lineWidth = bracketThick;
-  ctx.lineCap = 'square';
-
-  // Top-Left
-  ctx.beginPath();
-  ctx.moveTo(cardX + bracketLen, cardY);
-  ctx.lineTo(cardX, cardY);
-  ctx.lineTo(cardX, cardY + bracketLen);
-  ctx.stroke();
-
-  // Top-Right
-  ctx.beginPath();
-  ctx.moveTo(cardX + cardW - bracketLen, cardY);
-  ctx.lineTo(cardX + cardW, cardY);
-  ctx.lineTo(cardX + cardW, cardY + bracketLen);
-  ctx.stroke();
-
-  // Bottom-Left
-  ctx.beginPath();
-  ctx.moveTo(cardX, cardY + cardH - bracketLen);
-  ctx.lineTo(cardX, cardY + cardH);
-  ctx.lineTo(cardX + bracketLen, cardY + cardH);
-  ctx.stroke();
-
-  // Bottom-Right
-  ctx.beginPath();
-  ctx.moveTo(cardX + cardW - bracketLen, cardY + cardH);
-  ctx.lineTo(cardX + cardW, cardY + cardH);
-  ctx.lineTo(cardX + cardW, cardY + cardH - bracketLen);
-  ctx.stroke();
-  ctx.restore();
-
-  // 5. LIVE BREAKING NEWS PILL (Top Center, Y = 100)
-  const pillW = 440;
-  const pillH = 40;
-  const pillX = Math.round((width - pillW) / 2);
-  const pillY = 104;
-  const pillRadius = 20;
-
-  ctx.save();
-  const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX + pillW, pillY);
-  pillGrad.addColorStop(0, '#B30E1C');
-  pillGrad.addColorStop(0.5, '#D41829');
-  pillGrad.addColorStop(1, '#8C0814');
-  ctx.fillStyle = pillGrad;
-  ctx.beginPath();
-  ctx.roundRect(pillX, pillY, pillW, pillH, pillRadius);
-  ctx.fill();
-
-  ctx.strokeStyle = '#FFD700';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Pulsing Live Indicator Dot
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath();
-  ctx.arc(pillX + 24, pillY + pillH / 2, 6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#FF1A1A';
-  ctx.beginPath();
-  ctx.arc(pillX + 24, pillY + pillH / 2, 4, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Pill Text
-  ctx.font = '800 17px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('BREAKING NEWS • SPECIAL REPORT', pillX + 40, pillY + pillH / 2);
-  ctx.restore();
-
-  // 6. CHANNEL HEADER ROW (Avatar + Name + Verified Badge + Handle)
-  const avatarSize = 88;
-  const headerTopY = 164;
-
+  // 4. TOP BRAND LOCKUP: [Brand Icon] [Channel Name in Red] [LIVE Red Box]
+  const logoCenterY = Math.max(120, Math.round(bannerY - 68)); // ~168px
   const brandingDir = path.join(__dirname, '..', '..', 'public', 'branding');
   const candidateAvatarPaths = [
     options.avatarPath,
@@ -2799,97 +2777,120 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
     path.join(brandingDir, `${cleanHandle}_avatar.png`),
     path.join(brandingDir, `${cleanHandle}_avatar.jpg`),
     path.join(brandingDir, 'dainik_news24_avatar.png'),
-    path.join(brandingDir, 'news_avatar.png'),
-    path.join(brandingDir, 'cult_avatar.png')
+    path.join(brandingDir, 'news_avatar.png')
   ].filter(Boolean);
-
   const existingAvatarPath = candidateAvatarPaths.find(p => fs.existsSync(p));
-  const rawHandle = options.page?.handle || cleanHandle;
-  const displayHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle.replace(/^@+/, '')}`;
 
-  ctx.font = 'bold 34px "Segoe UI", Roboto, Arial, sans-serif';
-  const nameW = ctx.measureText(pageName).width;
-  const badgeSize = 26;
-  const gap = 16;
-  const totalHeaderW = avatarSize + gap + nameW + 12 + badgeSize;
-  const headerStartX = Math.round((width - totalHeaderW) / 2);
+  const iconSize = 58;
+  const liveBoxW = 114;
+  const liveBoxH = 54;
+  const lockupGap = 16;
 
-  const avatarX = headerStartX;
-  const avatarY = headerTopY;
-  const avatarCenterX = avatarX + avatarSize / 2;
-  const avatarCenterY = avatarY + avatarSize / 2;
+  // Auto-size channel name so lockup always sits comfortably centered
+  let brandFontSize = 48;
+  ctx.font = `900 ${brandFontSize}px ${fontStack}`;
+  let brandNameW = ctx.measureText(pageName).width;
+  while (brandNameW > 560 && brandFontSize > 30) {
+    brandFontSize -= 2;
+    ctx.font = `900 ${brandFontSize}px ${fontStack}`;
+    brandNameW = ctx.measureText(pageName).width;
+  }
 
-  // Avatar Backdrop
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2, 0, Math.PI * 2);
-  ctx.fillStyle = '#1A0508';
-  ctx.fill();
-  ctx.restore();
+  const totalLockupW = iconSize + lockupGap + brandNameW + lockupGap + liveBoxW;
+  let cursorX = Math.round((width - totalLockupW) / 2);
 
-  // Dual Rings: Outer Gold + Inner Crimson
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2 + 3, 0, Math.PI * 2);
-  ctx.strokeStyle = '#FFD700';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2 + 1, 0, Math.PI * 2);
-  ctx.strokeStyle = '#D21826';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.restore();
-
-  // Render Avatar image or initials
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(avatarCenterX, avatarCenterY, avatarSize / 2, 0, Math.PI * 2);
-  ctx.clip();
-  let avatarLoaded = false;
+  // 4A. Brand Icon / Emblem (Circular Avatar with crisp red rim, or Broadcast Red Triangle Emblem)
+  const iconCenterX = cursorX + iconSize / 2;
+  let avatarDrawn = false;
   if (existingAvatarPath) {
     try {
       const avatarImg = await loadImage(existingAvatarPath);
-      ctx.drawImage(avatarImg, avatarX, avatarY, avatarSize, avatarSize);
-      avatarLoaded = true;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(iconCenterX, logoCenterY, iconSize / 2, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(avatarImg, cursorX, logoCenterY - iconSize / 2, iconSize, iconSize);
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(iconCenterX, logoCenterY, iconSize / 2, 0, Math.PI * 2);
+      ctx.strokeStyle = brandRed;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+      avatarDrawn = true;
     } catch (_) {}
   }
-  if (!avatarLoaded) {
-    ctx.fillStyle = '#8B0000';
-    ctx.fillRect(avatarX, avatarY, avatarSize, avatarSize);
-    ctx.font = '900 36px "Segoe UI", Roboto, Arial, sans-serif';
-    ctx.fillStyle = '#FFD700';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('DN', avatarCenterX, avatarCenterY);
+  if (!avatarDrawn) {
+    // Crisp Red Broadcast Chevron/Triangle Mark
+    ctx.save();
+    ctx.fillStyle = brandRed;
+    ctx.beginPath();
+    ctx.moveTo(iconCenterX, logoCenterY - 26);
+    ctx.lineTo(iconCenterX + 27, logoCenterY + 24);
+    ctx.lineTo(iconCenterX + 10, logoCenterY + 24);
+    ctx.lineTo(iconCenterX, logoCenterY + 4);
+    ctx.lineTo(iconCenterX - 10, logoCenterY + 24);
+    ctx.lineTo(iconCenterX - 27, logoCenterY + 24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
-  ctx.restore();
+  cursorX += iconSize + lockupGap;
 
-  // Channel Name + Verified Badge
-  const textStartX = avatarX + avatarSize + gap;
+  // 4B. Channel Wordmark in Bold Broadcast Red
   ctx.save();
-  ctx.font = 'bold 34px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `900 ${brandFontSize}px ${fontStack}`;
+  ctx.fillStyle = brandRed;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(pageName, textStartX, avatarCenterY - 14);
+  ctx.fillText(pageName, cursorX, logoCenterY + 2);
+  ctx.restore();
+  cursorX += brandNameW + lockupGap;
 
-  drawVerifiedBadge(ctx, textStartX + nameW + 10, avatarCenterY - 26, badgeSize);
+  // 4C. Solid Crimson [ LIVE ] Rectangular Badge
+  ctx.save();
+  ctx.fillStyle = brandRed;
+  ctx.beginPath();
+  ctx.roundRect(cursorX, logoCenterY - liveBoxH / 2, liveBoxW, liveBoxH, 5);
+  ctx.fill();
 
-  // Handle + Broadcast badge
-  ctx.font = '600 23px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillStyle = '#FFD700';
-  ctx.fillText(displayHandle, textStartX, avatarCenterY + 20);
-
-  ctx.font = 'bold 15px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillStyle = '#E5E7EB';
-  const handleW = ctx.measureText(displayHandle).width;
-  ctx.fillText('• 24×7 NATIONAL DESK', textStartX + handleW + 10, avatarCenterY + 20);
+  ctx.font = `800 32px ${fontStack}`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('LIVE', cursorX + liveBoxW / 2, logoCenterY + 2);
   ctx.restore();
 
-  // 7. EDITORIAL NEWS HEADLINE (With Gold Highlighting)
-  const maxTextWidth = 960;
+  // 5. SIGNATURE CRIMSON-RED ROUNDED HEADLINE BANNER CARD
+  ctx.save();
+  // Soft elevation shadow beneath red headline box
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 9;
+
+  const bannerGrad = ctx.createLinearGradient(bannerX, bannerY, bannerX, bannerY + bannerH);
+  bannerGrad.addColorStop(0, '#EC0D1B');
+  bannerGrad.addColorStop(0.55, '#DF0A17');
+  bannerGrad.addColorStop(1, '#C70713');
+  ctx.fillStyle = bannerGrad;
+  ctx.beginPath();
+  ctx.roundRect(bannerX, bannerY, bannerW, bannerH, bannerRadius);
+  ctx.fill();
+  ctx.restore();
+
+  // Crisp subtle inner edge highlight on the red card
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(bannerX + 2, bannerY + 2, bannerW - 4, bannerH - 4, bannerRadius - 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // 6. BOLD PURE-WHITE CENTERED NEWS HEADLINE INSIDE RED CARD
   const cleanHeadline = (hookHeadline || 'Major National Leadership Announcement & Breaking Policy Briefing')
     .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1FA70}-\u{1FAFF}]/gu, '')
     .replace(/\n+/g, ' ')
@@ -2899,161 +2900,122 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
     .trim();
 
   const tokens = parseHeadlineTokens(cleanHeadline);
+  const maxHeadlineW = bannerW - 96; // Generous 48px inner horizontal padding on each side
+  const maxHeadlineH = bannerH - 52; // Clean vertical padding inside red card
 
-  // Dynamic Single-Line Priority Scaling & Balanced Anti-Orphan Layout
-  let fontSize = 52;
-  let lines = null;
+  // Dynamically choose the largest crisp font size [58px -> 36px] that fits cleanly in <= 3 lines (or 4 if very long)
+  let fontSize = 56;
+  let lines = [];
+  let lineHeight = Math.round(fontSize * 1.24);
 
-  for (let candidateFs = 52; candidateFs >= 38; candidateFs -= 2) {
-    ctx.font = `800 ${candidateFs}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
-    const spaceWidth = ctx.measureText(' ').width;
-    let singleLineWidth = 0;
-    for (let i = 0; i < tokens.length; i++) {
-      singleLineWidth += ctx.measureText(tokens[i].text).width + (i > 0 ? spaceWidth : 0);
-    }
-    if (singleLineWidth <= maxTextWidth) {
+  for (let candidateFs = 58; candidateFs >= 36; candidateFs -= 2) {
+    ctx.font = `800 ${candidateFs}px ${fontStack}`;
+    const candidateLines = wrapTokens(ctx, tokens, maxHeadlineW);
+    const candidateLH = Math.round(candidateFs * 1.24);
+    const totalH = candidateLines.length * candidateLH;
+    if (totalH <= maxHeadlineH && candidateLines.length <= 3) {
       fontSize = candidateFs;
-      lines = [tokens];
+      lines = candidateLines;
+      lineHeight = candidateLH;
       break;
     }
-  }
-
-  if (!lines) {
-    const wordsCount = tokens.length;
-    if (cleanHeadline.length > 85 || wordsCount > 17) {
-      fontSize = 40;
-    } else if (cleanHeadline.length > 70 || wordsCount > 14) {
-      fontSize = 44;
-    } else {
-      fontSize = 46;
+    if (candidateFs === 36) {
+      fontSize = 36;
+      lines = candidateLines.slice(0, 4);
+      lineHeight = Math.round(36 * 1.22);
     }
-    ctx.font = `800 ${fontSize}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
-    lines = wrapTokens(ctx, tokens, maxTextWidth);
   }
 
-  const lineHeight = Math.round(fontSize * 1.24);
-  const totalTextHeight = lines.length * lineHeight;
-  const spaceAboveVideo = 24;
+  const totalTextH = lines.length * lineHeight;
+  const headlineStartY = Math.round(bannerY + (bannerH - totalTextH) / 2) + 4;
 
-  let headlineY;
-  if (options.headlineY !== undefined) {
-    headlineY = options.headlineY;
-  } else {
-    headlineY = Math.max(headerTopY + avatarSize + 16, cardY - spaceAboveVideo - totalTextHeight);
-  }
-
-  // Draw Headline Tokens
-  const highlightColor = options.highlightColor || '#FFD700'; // Radiant Dainik Gold
   ctx.save();
-  ctx.font = `800 ${fontSize}px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+  ctx.font = `800 ${fontSize}px ${fontStack}`;
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  const spaceWidth = ctx.measureText(' ').width;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 2;
 
+  const spaceWidth = ctx.measureText(' ').width;
   lines.forEach((lineTokens, lineIdx) => {
     let lineWidth = 0;
     for (let i = 0; i < lineTokens.length; i++) {
       lineWidth += ctx.measureText(lineTokens[i].text).width + (i > 0 ? spaceWidth : 0);
     }
     let currentX = Math.round((width - lineWidth) / 2);
-    const currentY = headlineY + (lineIdx * lineHeight);
+    const currentY = headlineStartY + (lineIdx * lineHeight);
 
     for (const token of lineTokens) {
-      if (token.highlight) {
-        ctx.save();
-        ctx.fillStyle = highlightColor;
-        ctx.shadowColor = 'rgba(255, 215, 0, 0.50)';
-        ctx.shadowBlur = 10;
-        ctx.fillText(token.text, currentX, currentY);
-        ctx.restore();
-      } else {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillText(token.text, currentX, currentY);
-      }
+      ctx.fillText(token.text, currentX, currentY);
       currentX += ctx.measureText(token.text).width + spaceWidth;
     }
   });
   ctx.restore();
 
-  // 8. LOWER-THIRD BROADCAST TICKER RIBBON (Dainik Bhaskar Style)
-  const tickerY = Math.min(1600, cardY + cardH + 28);
-  const tickerH = 64;
-
+  // 7. CENTRAL ROUNDED-CORNER VIDEO CUTOUT (Cleanly masks video into smooth rounded corners!)
   ctx.save();
-  // Main Crimson Ticker Bar
-  const tickerGrad = ctx.createLinearGradient(0, tickerY, width, tickerY);
-  tickerGrad.addColorStop(0, '#850A14');
-  tickerGrad.addColorStop(0.3, '#A81320');
-  tickerGrad.addColorStop(0.7, '#A81320');
-  tickerGrad.addColorStop(1, '#66050C');
-  ctx.fillStyle = tickerGrad;
-  ctx.fillRect(0, tickerY, width, tickerH);
-
-  // Top & Bottom Gold Borders
-  ctx.strokeStyle = '#FFD700';
-  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(0, tickerY);
-  ctx.lineTo(width, tickerY);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(0, tickerY + tickerH);
-  ctx.lineTo(width, tickerY + tickerH);
-  ctx.stroke();
-
-  // Left Tag: [ 🔴 LIVE ]
-  const tagW = 140;
-  ctx.fillStyle = '#FFD700';
-  ctx.fillRect(0, tickerY, tagW, tickerH);
-
-  ctx.fillStyle = '#110204';
-  ctx.font = '900 20px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('🔴 LIVE', tagW / 2, tickerY + tickerH / 2);
-
-  // Ticker Content Text
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '800 21px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('DAINIK NEWS 24 • 24X7 VERIFIED BROADCAST • SPEECH ARCHIVE • GROUND REPORT', tagW + 28, tickerY + tickerH / 2);
+  ctx.roundRect(cardX, cardY, cardW, cardH, cardRadius);
+  ctx.clip();
+  ctx.clearRect(cardX, cardY, cardW, cardH);
   ctx.restore();
 
-  // 9. Follow CTA Footer Line
-  const ctaY = tickerY + tickerH + 34;
+  // 7B. Crisp Solid Bright-Red Rounded Frame Border around Video Window
   ctx.save();
-  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
+  ctx.strokeStyle = brandRed;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, cardRadius);
+  ctx.stroke();
+  ctx.restore();
+
+  // 8. BOTTOM BRAND CAPSULE PILL & BISECTING RULE (ABP News Signature Footer)
+  const rawHandle = options.page?.handle || cleanHandle;
+  const displayHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle.replace(/^@+/, '')}`;
+  const pillLabel = options.footerLabel || displayHandle;
+
+  const pillCenterY = Math.min(1722, cardY + cardH + 98);
+  const pillH = 48;
+  ctx.font = `600 24px ${fontStack}`;
+  const pillTextW = ctx.measureText(pillLabel).width;
+  const pillW = Math.max(290, Math.round(pillTextW + 76));
+  const pillX = Math.round((width - pillW) / 2);
+  const pillY = Math.round(pillCenterY - pillH / 2);
+
+  // Full-width thin light-grey horizontal line behind the capsule pill
+  ctx.save();
+  ctx.strokeStyle = '#BCC2CC';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, pillCenterY);
+  ctx.lineTo(width, pillCenterY);
+  ctx.stroke();
+
+  // Capsule pill fill & outline
+  ctx.fillStyle = '#EEF0F3';
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, pillH, pillH / 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#8F96A3';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Dark grey clean handle text inside capsule
+  ctx.font = `600 24px ${fontStack}`;
+  ctx.fillStyle = '#2B2F36';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.fillText(pillLabel, width / 2, pillCenterY + 1);
+  ctx.restore();
 
-  const ctaPrefix = 'Follow ';
-  const ctaHandle = displayHandle;
-  const ctaSuffix = ' for 24x7 Breaking News & Official Speeches';
-
-  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
-  const prefixW = ctx.measureText(ctaPrefix).width;
-  ctx.font = 'bold 22px "Segoe UI", Roboto, Arial, sans-serif';
-  const ctaHandleW = ctx.measureText(ctaHandle).width;
-  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
-  const suffixW = ctx.measureText(ctaSuffix).width;
-  const totalCtaW = prefixW + ctaHandleW + suffixW;
-
-  let curCtaX = Math.round((width - totalCtaW) / 2);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#D1D5DB';
-  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillText(ctaPrefix, curCtaX, ctaY);
-  curCtaX += prefixW;
-
-  ctx.fillStyle = '#FFD700';
-  ctx.font = 'bold 22px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillText(ctaHandle, curCtaX, ctaY);
-  curCtaX += ctaHandleW;
-
-  ctx.fillStyle = '#D1D5DB';
-  ctx.font = '600 22px "Segoe UI", Roboto, Arial, sans-serif';
-  ctx.fillText(ctaSuffix, curCtaX, ctaY);
+  // 9. FULL-WIDTH EDGE-TO-EDGE SOLID BRIGHT-RED ACCENT STRIPE
+  const stripeY = Math.min(1800, pillCenterY + 72);
+  ctx.save();
+  ctx.fillStyle = brandRed;
+  ctx.fillRect(0, stripeY, width, 12);
   ctx.restore();
 
   const publicDir = path.join(__dirname, '..', '..', 'public');
@@ -3781,61 +3743,36 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   let cardW, cardH, cardX, cardY, videoFilter;
 
   if (isNews) {
-    // Dainik News 24 Broadcast Layout for Speeches & News:
+    // ABP News TV Style Broadcast Layout: Inset Rounded Video Window (916x1004 @ 82, 608)
+    // Every video ratio fills the red-bordered rounded cutout cleanly with zero black bars!
+    cardW = 916;
+    cardH = 1004;
+    cardX = 82;
+    cardY = 608;
+
     if (isVertical) {
       const bounds = await detectActiveVideoBounds(absPath);
       if (bounds && bounds.isLetterboxed && bounds.height > 100) {
-        // Automatically crop out competitor header / logo / letterbox
+        // Automatically crop out competitor header / logo / letterbox before filling the rounded news cutout
         const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
         const cropH = Math.floor(bounds.height / 2) * 2;
-        const activeAspect = inW / cropH;
 
-        cardW = 1080;
-        cardH = Math.round(cardW / activeAspect);
-        if (cardH > 980) cardH = 980;
-        cardH = Math.floor(cardH / 2) * 2;
-        cardX = 0;
-        cardY = Math.max(480, Math.round((1920 - cardH) / 2));
-
-        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active speech video bounds: Y=${cropY} H=${cropH} -> Framed to ${cardW}x${cardH} at Y=${cardY}`);
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active speech video bounds: Y=${cropY} H=${cropH} -> Framed to ${cardW}x${cardH} at (${cardX},${cardY})`);
         videoFilter = [
-          `[0:v]crop=in_w:${cropH}:0:${cropY},scale=${cardW}:${cardH},pad=1080:1920:0:${cardY}:color=black[v1]`,
+          `[0:v]crop=in_w:${cropH}:0:${cropY},scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
           '[v1][1:v]overlay=0:0[outv]'
         ].join(';');
       } else {
-        // Raw full vertical speech video: framed into centered broadcast card
-        cardW = 1080;
-        cardH = 880;
-        cardX = 0;
-        cardY = 540;
-
+        // Full vertical speech video: fill rounded cutout edge-to-edge (trims top/bottom watermarks automatically)
         videoFilter = [
-          `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
+          `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
           '[v1][1:v]overlay=0:0[outv]'
         ].join(';');
       }
-    } else if (aspect >= 1.3) {
-      // 16:9 Landscape Speech/Briefing: centered video card with dark studio background
-      cardW = 1080;
-      cardH = Math.round(cardW / aspect);
-      cardH = Math.floor(cardH / 2) * 2;
-      cardX = 0;
-      cardY = Math.round((1920 - cardH) / 2);
-
-      videoFilter = [
-        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
-        '[v1][1:v]overlay=0:0[outv]'
-      ].join(';');
     } else {
-      // 1:1 or 4:5
-      cardW = 1080;
-      cardH = Math.min(1000, Math.round(cardW / aspect));
-      cardH = Math.floor(cardH / 2) * 2;
-      cardX = 0;
-      cardY = Math.max(480, Math.round((1920 - cardH) / 2));
-
+      // 16:9 Landscape, 1:1 Square, or 4:5 Speech/Briefing: center-crop cleanly into the rounded broadcast frame
       videoFilter = [
-        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=black[v1]`,
+        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
         '[v1][1:v]overlay=0:0[outv]'
       ].join(';');
     }
