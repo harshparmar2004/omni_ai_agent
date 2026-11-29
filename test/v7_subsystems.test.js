@@ -655,12 +655,34 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.strictEqual(resolveAutoTargetPage('https://instagram.com/reel/123 @dainik_news24'), '6');
     assert.strictEqual(resolveAutoTargetPage('https://instagram.com/reel/123 dainik samachar'), '6');
 
-    // 2. Theme Resolution
-    const { resolvePageTheme, generateNewsBroadcastOverlay, generateFeedPostOverlay } = require('../src/utils/ffmpegHelper');
+    // 2. Theme Resolution & Multi-Ratio Fit-Inside Black Box Geometry
+    const { resolvePageTheme, generateNewsBroadcastOverlay, generateFeedPostOverlay, computeNewsVideoFitGeometry } = require('../src/utils/ffmpegHelper');
     assert.strictEqual(resolvePageTheme(newsPage), 'news_broadcast');
     assert.strictEqual(resolvePageTheme('@dainik_news24'), 'news_broadcast');
     assert.strictEqual(resolvePageTheme('news'), 'news_broadcast');
     assert.strictEqual(resolvePageTheme({}, 'news_broadcast'), 'news_broadcast');
+
+    // Verify 16:9, 1:1, 4:5, 9:16, and irregular aspect ratios preserve true ratio inside locked 916x1004 black box
+    const ratioCases = [
+      { w: 1920, h: 1080 }, // 16:9
+      { w: 1080, h: 1080 }, // 1:1
+      { w: 1080, h: 1350 }, // 4:5
+      { w: 1080, h: 1920 }, // 9:16
+      { w: 1000, h: 730 }   // irregular 1.37:1
+    ];
+    for (const rc of ratioCases) {
+      const g = computeNewsVideoFitGeometry(rc.w, rc.h);
+      assert.strictEqual(g.boxW, 916);
+      assert.strictEqual(g.boxH, 1004);
+      assert.strictEqual(g.boxX, 82);
+      assert.strictEqual(g.boxY, 608);
+      assert.ok(g.fitW <= 916 && g.fitH <= 1004, 'Video must never overflow fixed red-outlined black box');
+      assert.strictEqual(g.fitW % 2, 0, 'Fitted width must be even');
+      assert.strictEqual(g.fitH % 2, 0, 'Fitted height must be even');
+      const expectedRatio = rc.w / rc.h;
+      const actualRatio = g.fitW / g.fitH;
+      assert.ok(Math.abs(expectedRatio - actualRatio) < 0.02, `Aspect ratio drift too large for ${rc.w}x${rc.h}: ${expectedRatio} vs ${actualRatio}`);
+    }
 
     // 3. News Overlay Generation (ABP News TV broadcast template)
     const overlayPath = await generateNewsBroadcastOverlay('dainik_news24', {

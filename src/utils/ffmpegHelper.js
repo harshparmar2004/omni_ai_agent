@@ -2637,6 +2637,46 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
 }
 
 /**
+ * Computes exact aspect-ratio-preserving video fit dimensions inside the fixed News Broadcast black box (916x1004).
+ * Ensures ZERO distortion, ZERO clipping, and ZERO disturbance to the outer ABP-style news template
+ * across 16:9, 1:1, 4:5, 4:3, 9:16, and any arbitrary aspect ratio.
+ */
+function computeNewsVideoFitGeometry(inW, inH, boxW = 916, boxH = 1004, boxX = 82, boxY = 608) {
+  const safeW = Math.max(2, Number(inW) || 1080);
+  const safeH = Math.max(2, Number(inH) || 1080);
+  const srcAspect = safeW / safeH;
+  const boxAspect = boxW / boxH;
+
+  let fitW, fitH;
+  if (srcAspect >= boxAspect) {
+    fitW = boxW;
+    fitH = Math.round(boxW / srcAspect);
+  } else {
+    fitH = boxH;
+    fitW = Math.round(boxH * srcAspect);
+  }
+
+  // Enforce even dimensions for yuv420p / libx264 compliance
+  fitW = Math.max(2, Math.floor(fitW / 2) * 2);
+  fitH = Math.max(2, Math.floor(fitH / 2) * 2);
+
+  const offsetX = Math.floor((boxW - fitW) / 2);
+  const offsetY = Math.floor((boxH - fitH) / 2);
+
+  return {
+    boxX,
+    boxY,
+    boxW,
+    boxH,
+    fitW,
+    fitH,
+    offsetX,
+    offsetY,
+    aspectRatio: +(fitW / fitH).toFixed(4)
+  };
+}
+
+/**
  * Generates Dedicated ABP News TV Style Broadcast Reel Frame Overlay
  * Inspired by @abpnewstv's iconic 9:16 vertical news reel architecture:
  * - Light cool-grey studio backdrop (#EAECEF–#F4F5F7) with subtle geometric broadcast accents (top-left diagonal-striped circle, faint corner polygons & dot-grid clusters)
@@ -2663,14 +2703,13 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   }
   const hookHeadline = rawHookCandidate;
 
-  // Authentic ABP News TV Reel Proportions (1080x1920)
-  // Inset rounded-rectangle video cutout (~84.8% width x ~52.3% height)
-  const cardW = options.cardW !== undefined ? Math.min(options.cardW, 950) : 916;
-  const cardH = options.cardH !== undefined ? Math.min(options.cardH, 1040) : 1004;
-  const cardX = options.cardX !== undefined && options.cardW !== undefined && options.cardW <= 950
-    ? options.cardX
-    : Math.round((1080 - cardW) / 2);
-  const cardY = options.cardY !== undefined && options.cardY >= 575 ? options.cardY : 608;
+  // Locked ABP News TV Reel Proportions (1080x1920)
+  // Template geometry NEVER shifts regardless of input video ratio (16:9, 1:1, 4:5, 9:16, or custom).
+  // Every video fits cleanly at its true original aspect ratio inside this fixed black rounded box + red outline.
+  const cardW = options.allowCustomGeometry && options.cardW !== undefined ? Math.min(options.cardW, 950) : 916;
+  const cardH = options.allowCustomGeometry && options.cardH !== undefined ? Math.min(options.cardH, 1040) : 1004;
+  const cardX = options.allowCustomGeometry && options.cardX !== undefined ? options.cardX : Math.round((1080 - cardW) / 2);
+  const cardY = options.allowCustomGeometry && options.cardY !== undefined ? options.cardY : 608;
   const cardRadius = options.cardRadius !== undefined ? options.cardRadius : 44;
 
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
@@ -3743,39 +3782,31 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
   let cardW, cardH, cardX, cardY, videoFilter;
 
   if (isNews) {
-    // ABP News TV Style Broadcast Layout: Inset Rounded Video Window (916x1004 @ 82, 608)
-    // Every video ratio fills the red-bordered rounded cutout cleanly with zero black bars!
+    // Locked ABP News TV Style Broadcast Layout: Fixed Rounded Black Box + Red Outline (916x1004 @ 82, 608)
+    // Preserves TRUE original aspect ratio for 16:9, 1:1, 4:5, 4:3, 9:16, and ANY irregular ratio
+    // without stretching, cutting off content, or disturbing the outer news template!
     cardW = 916;
     cardH = 1004;
     cardX = 82;
     cardY = 608;
 
+    let cropPrefix = '';
     if (isVertical) {
       const bounds = await detectActiveVideoBounds(absPath);
       if (bounds && bounds.isLetterboxed && bounds.height > 100) {
-        // Automatically crop out competitor header / logo / letterbox before filling the rounded news cutout
+        // Physically strip competitor headers / watermarks / black bars before aspect-safe fit
         const cropY = Math.max(0, Math.floor(bounds.startY / 2) * 2);
         const cropH = Math.floor(bounds.height / 2) * 2;
-
-        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped active speech video bounds: Y=${cropY} H=${cropH} -> Framed to ${cardW}x${cardH} at (${cardX},${cardY})`);
-        videoFilter = [
-          `[0:v]crop=in_w:${cropH}:0:${cropY},scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
-          '[v1][1:v]overlay=0:0[outv]'
-        ].join(';');
-      } else {
-        // Full vertical speech video: fill rounded cutout edge-to-edge (trims top/bottom watermarks automatically)
-        videoFilter = [
-          `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
-          '[v1][1:v]overlay=0:0[outv]'
-        ].join(';');
+        cropPrefix = `crop=in_w:${cropH}:0:${cropY},`;
+        console.log(`[FFmpeg Helper] 📰 [News Broadcast] Auto-Cropped competitor letterbox: Y=${cropY} H=${cropH} -> Aspect-safe fit inside ${cardW}x${cardH} black box @ (${cardX},${cardY})`);
       }
-    } else {
-      // 16:9 Landscape, 1:1 Square, or 4:5 Speech/Briefing: center-crop cleanly into the rounded broadcast frame
-      videoFilter = [
-        `[0:v]scale=${cardW}:${cardH}:force_original_aspect_ratio=increase,crop=${cardW}:${cardH},pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
-        '[v1][1:v]overlay=0:0[outv]'
-      ].join(';');
     }
+
+    // Aspect-ratio-preserving fit inside fixed 916x1004 pure-black box, then composite locked red-outlined ABP overlay
+    videoFilter = [
+      `[0:v]${cropPrefix}scale=${cardW}:${cardH}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,pad=${cardW}:${cardH}:(ow-iw)/2:(oh-ih)/2:color=black,pad=1080:1920:${cardX}:${cardY}:color=0xEAECEF[v1]`,
+      '[v1][1:v]overlay=0:0[outv]'
+    ].join(';');
   } else if (isVideoEssay) {
     // Evolving AI & Cult Information Minimalist Center Layout:
     if (isVertical) {
@@ -4335,6 +4366,7 @@ module.exports = {
   generateClubbingCyberOverlay,
   generateEvolvingAiOverlay,
   generateNewsBroadcastOverlay,
+  computeNewsVideoFitGeometry,
   isLetterboxedReel,
   detectActiveVideoBounds,
   parseHeadlineTokens,
