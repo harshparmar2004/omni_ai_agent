@@ -260,9 +260,223 @@ function remapHueInBox(data, W, H, x0, y0, x1, y1, sourceHue, targetAccent, hueT
   return recoloredPx;
 }
 
+const HEADLINE_STOP_WORDS = new Set([
+  'THE', 'A', 'AN', 'IN', 'ON', 'AT', 'TO', 'FOR', 'OF', 'BY', 'WITH', 'FROM',
+  'IS', 'ARE', 'WAS', 'WERE', 'BE', 'BEEN', 'BEING', 'THIS', 'THAT', 'THESE', 'THOSE',
+  'IT', 'ITS', 'AS', 'OR', 'AND', 'BUT', 'IF', 'SO', 'WE', 'YOU', 'YOUR', 'OUR', 'MY',
+  'HE', 'SHE', 'THEY', 'THEIR', 'HIS', 'HER', 'CAN', 'COULD', 'WILL', 'WOULD', 'SHOULD',
+  'NOW', 'JUST', 'OVER', 'INTO', 'AFTER', 'BEFORE', 'ABOUT', 'HOW', 'WHAT', 'WHEN',
+  'WHERE', 'WHY', 'WHO', 'SAYS', 'SAID', 'HERE', 'HERES', 'DONT', 'CANT', 'WONT', 'THATS',
+  'LAST', 'NEXT', 'MORE', 'MOST', 'VERY', 'ALL', 'SOME', 'ANY', 'HAS', 'HAVE', 'HAD',
+  'DO', 'DOES', 'DID', 'MAKE', 'MADE', 'GET', 'GOT', 'TURN', 'CHARGE', 'CREATE', 'LEARN',
+  'HAPPENED', 'ENTIRE', 'FULLY', 'SIMPLE', 'GOES', 'SWIPE', 'STEAL', 'PROMPTS', 'WEVE', 'YOURE'
+]);
+
+const HEADLINE_POWER_WORDS = new Set([
+  'AI', 'AGI', 'CLAUDE', 'OPENAI', 'GPT', 'GEMINI', 'ELON', 'MUSK', 'NVIDIA', 'TESLA',
+  'APPLE', 'GOOGLE', 'META', 'AMAZON', 'MICROSOFT', 'GROK', 'DEEPSEEK', 'LLAMA', 'SORA',
+  'AGENTS', 'AGENT', 'ROBOT', 'ROBOTS', 'SINGULARITY', 'VIRAL', 'SECRET', 'INSANE',
+  'MILLION', 'BILLION', 'TRILLION', 'FUTURE', 'BANNED', 'SHOCKING', 'FREE', 'DEAD',
+  'NEW', 'FIRST', 'ZERO', 'REAL', 'REPLACED', 'DESIGNED', 'FURNISHED', 'VIDEO', 'EDITING',
+  'FLOOR', 'PLAN', 'HOME', 'DAYS', 'HOURS', 'YEARS', 'SECONDS', 'MINUTES', 'ROCKET',
+  'ENGINE', 'ENGINEERS', 'DESIGNERS', 'INTERIOR', 'MATH', 'QUESTION', 'ROASTING',
+  'BREAKING', 'SHOCKS', 'WARNS', 'LEAKED', 'LAUNCHED', 'REVEALED', 'REPLACES', 'EXPOSED',
+  'CRYPTO', 'BITCOIN', 'STOCKS', 'MONEY', 'WEALTH', 'RICH', 'MILLIONAIRE', 'TECH', 'FUTURE'
+]);
+
+/**
+ * Selects the highest-impact 28%–38% keywords from an all-white editorial headline (e.g. @evolving.ai)
+ * so they can be cleanly tinted into our destination page's theme color (#CCFF00, #FFB703, etc.).
+ */
+function selectEditorialPowerWords(words) {
+  if (!Array.isArray(words) || words.length < 3) return [];
+
+  const scored = words.map((w, idx) => {
+    const raw = String(w.text || '').toUpperCase().trim();
+    const clean = raw.replace(/[^A-Z0-9$%]/g, '');
+    const alpha = raw.replace(/[^A-Z]/g, '');
+    let score = 0;
+
+    if (!clean || HEADLINE_STOP_WORDS.has(alpha)) {
+      score = 0;
+    } else if (/[$€£₹%]|\d/.test(clean)) {
+      // Currency ($2,000), numbers (7, 3D, 100%, 4)
+      score = 6;
+    } else if (HEADLINE_POWER_WORDS.has(alpha)) {
+      score = 5;
+    } else if (alpha.includes('*')) {
+      score = 4;
+    } else if (alpha.length >= 8) {
+      score = 3;
+    } else if (alpha.length >= 5) {
+      score = 2;
+    } else if (alpha.length >= 3) {
+      score = 1;
+    }
+
+    return { ...w, idx, clean, alpha, score };
+  });
+
+  // Boost adjacent pairs of strong words (e.g. "ELON MUSK", "3D HOME", "AI AGENTS", "VIDEO EDITING", "7 DAYS")
+  for (let i = 0; i < scored.length - 1; i++) {
+    if (scored[i].score >= 4 && scored[i + 1].score >= 2) {
+      scored[i].score += 1;
+      scored[i + 1].score += 1;
+    }
+  }
+
+  const targetCount = Math.max(2, Math.min(5, Math.round(words.length * 0.30)));
+  const ranked = [...scored]
+    .filter(w => w.score >= 2)
+    .sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
+  // Avoid highlighting 4+ consecutive words (keeps punchy editorial rhythm like "ELON MUSK ... SINGULARITY ... 7 DAYS")
+  const pickedIdx = new Set();
+  const selected = [];
+  for (const cand of ranked) {
+    if (selected.length >= targetCount) break;
+    // Check if adding cand.idx creates a run > 2 consecutive highlighted words
+    let runLen = 1;
+    for (let k = cand.idx - 1; pickedIdx.has(k); k--) runLen++;
+    for (let k = cand.idx + 1; pickedIdx.has(k); k++) runLen++;
+    if (runLen > 2) continue;
+    pickedIdx.add(cand.idx);
+    selected.push(cand);
+  }
+
+  return selected.sort((a, b) => a.idx - b.idx);
+}
+
+/**
+ * Tints crisp neutral white typography pixels inside a word bounding box into targetAccent
+ * using proportional luminance multiplication: preserves 100% of original anti-aliased strokes & black backdrop!
+ */
+function tintWhiteWordInBox(data, W, H, bbox, themeAccent, pad = 3) {
+  const rx0 = Math.max(0, Math.floor(bbox.x0 - pad));
+  const ry0 = Math.max(0, Math.floor(bbox.y0 - pad));
+  const rx1 = Math.min(W, Math.ceil(bbox.x1 + pad));
+  const ry1 = Math.min(H, Math.ceil(bbox.y1 + pad));
+  let tintedPx = 0;
+
+  for (let y = ry0; y < ry1; y++) {
+    for (let x = rx0; x < rx1; x++) {
+      const p = (y * W + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
+      const chroma = maxCh - minCh;
+      const luma = r * 0.299 + g * 0.587 + b * 0.114;
+
+      // Only tint neutral bright/anti-aliased white text pixels on dark backdrop
+      if (luma < 26 || chroma > 48) continue;
+
+      const factor = Math.min(1.0, (luma / 255) * 1.04);
+      data[p] = Math.min(255, Math.round(factor * themeAccent.r));
+      data[p + 1] = Math.min(255, Math.round(factor * themeAccent.g));
+      data[p + 2] = Math.min(255, Math.round(factor * themeAccent.b));
+      tintedPx++;
+    }
+  }
+  return tintedPx;
+}
+
+/**
+ * Detects & highlights power words inside an all-white editorial headline region (e.g. @evolving.ai)
+ * into our destination page's signature theme color while preserving exact font typography & anti-aliasing.
+ */
+async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, themeAccent) {
+  if (!worker || (hy1 - hy0) < 60) return { recolored: false };
+
+  // Verify dark editorial backdrop (median dark pixels in region >= 35%) so we never tint white clouds/shirts in bright photos
+  let darkPx = 0, samplePx = 0;
+  for (let y = hy0; y < hy1; y += 3) {
+    for (let x = 0; x < W; x += 3) {
+      const p = (y * W + x) * 4;
+      const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+      if (luma < 55) darkPx++;
+      samplePx++;
+    }
+  }
+  if (samplePx === 0 || (darkPx / samplePx) < 0.35) return { recolored: false };
+
+  const { createCanvas } = require('@napi-rs/canvas');
+  const sh = hy1 - hy0;
+  const c = createCanvas(W, sh);
+  const cctx = c.getContext('2d');
+  cctx.drawImage(img, 0, hy0, W, sh, 0, 0, W, sh);
+
+  // High-contrast dark-ink-on-white-paper binarization for crisp white headlines on dark backdrop
+  const binObj = cctx.getImageData(0, 0, W, sh);
+  const bd = binObj.data;
+  for (let i = 0; i < bd.length; i += 4) {
+    const luma = bd[i] * 0.299 + bd[i + 1] * 0.587 + bd[i + 2] * 0.114;
+    const v = luma >= 145 ? 0 : 255;
+    bd[i] = v; bd[i + 1] = v; bd[i + 2] = v; bd[i + 3] = 255;
+  }
+  cctx.putImageData(binObj, 0, 0);
+
+  let rawWords = [];
+  try {
+    const res = await worker.recognize(c.toBuffer('image/png'), {}, { blocks: true });
+    rawWords = extractWordsFromTesseract(res.data);
+  } catch (_) {
+    return { recolored: false };
+  }
+
+  const minHeadlineH = Math.max(22, Math.round(H * 0.020));
+  const maxHeadlineH = Math.round(H * 0.16);
+  const candidates = rawWords
+    .map(w => ({
+      text: String(w.text || '').trim(),
+      clean: String(w.text || '').replace(/[^a-z0-9$%*]/gi, ''),
+      confidence: w.confidence || 0,
+      bbox: {
+        x0: w.bbox.x0,
+        y0: hy0 + w.bbox.y0,
+        x1: w.bbox.x1,
+        y1: hy0 + w.bbox.y1
+      }
+    }))
+    .filter(w => {
+      const bh = w.bbox.y1 - w.bbox.y0;
+      const bw = w.bbox.x1 - w.bbox.x0;
+      return w.clean.length >= 1 && bh >= minHeadlineH && bh <= maxHeadlineH && bw >= 12 && w.confidence >= 42;
+    });
+
+  if (candidates.length < 3) return { recolored: false };
+
+  // Filter out tiny footer CTA lines (e.g. "SWIPE FOR MORE", "STEAL THE 10 PROMPTS ->") by comparing against headline height
+  const heights = candidates.map(w => w.bbox.y1 - w.bbox.y0).sort((a, b) => b - a);
+  const topQuartileH = heights[Math.floor(heights.length * 0.25)] || heights[0];
+  const headlineWords = candidates.filter(w => (w.bbox.y1 - w.bbox.y0) >= topQuartileH * 0.60);
+
+  if (headlineWords.length < 3) return { recolored: false };
+
+  const selected = selectEditorialPowerWords(headlineWords);
+  if (selected.length === 0) return { recolored: false };
+
+  let totalTinted = 0;
+  for (const sw of selected) {
+    totalTinted += tintWhiteWordInBox(data, W, H, sw.bbox, themeAccent, 3);
+  }
+
+  if (totalTinted >= 120) {
+    return {
+      recolored: true,
+      mode: 'all_white_keyword_highlight',
+      sourceHue: null,
+      targetHex: themeAccent.hex,
+      recoloredPx: totalTinted,
+      words: selected.map(w => w.text)
+    };
+  }
+  return { recolored: false };
+}
+
 /**
  * Universally detects & recolors editorial headline highlight words (e.g. @technology blue, @pubity gold,
- * @wealth green, @raptv orange) into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00).
+ * @wealth green, @raptv orange) OR smartly highlights power words in all-white headlines (e.g. @evolving.ai)
+ * into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00).
  * Safe on ALL posts: never alters upper photographs, product logos, tweets, or normal photos.
  */
 async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
@@ -305,6 +519,15 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
             targetHex: themeAccent.hex,
             recoloredPx: px
           };
+        }
+      }
+
+      // MODE 1B: All-White Editorial Headline below divider bar (e.g. @evolving.ai) -> Smart keyword highlighting!
+      if (!dom.found || dom.satRatio < 0.006) {
+        const whiteRes = await tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, themeAccent);
+        if (whiteRes.recolored) {
+          ctx.putImageData(imgObj, 0, 0);
+          return whiteRes;
         }
       }
     }
@@ -447,6 +670,17 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     };
   }
 
+  // MODE 2B: Universal Blind All-White Editorial Headline (no divider bar & no competitor highlight color, e.g. white text on dark news card)
+  const bottomY0 = Math.round(H * 0.64);
+  const bottomDom = findDominantHueInRegion(data, W, H, 0, bottomY0, W, H);
+  if (!bottomDom.found || bottomDom.satRatio < 0.015) {
+    const blindWhite = await tintAllWhiteHeadlineRegion(data, img, W, H, bottomY0, H, worker, themeAccent);
+    if (blindWhite.recolored && Array.isArray(blindWhite.words) && blindWhite.words.length >= 2) {
+      ctx.putImageData(imgObj, 0, 0);
+      return { ...blindWhite, mode: 'blind_all_white_keyword_highlight' };
+    }
+  }
+
   return { recolored: false, mode: 'none' };
 }
 
@@ -582,46 +816,48 @@ function detectDividerBarAroundBox(imgData, width, height, box) {
     return imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
   };
 
-  // Search +/- 6px vertically around cy for a crisp thin horizontal bright line flanking left & right of box
+  // Search +/- 8px vertically around cy for a crisp thin horizontal bright/grey line flanking left & right of box
   let bestLineY = cy;
   let bestLeftLen = 0;
   let bestRightLen = 0;
   let bestLeftX = box.x0;
   let bestRightX = box.x1;
+  let bestGapLeftX = box.x0;
+  let bestGapRightX = box.x1;
 
-  for (let candY = Math.max(6, cy - 6); candY <= Math.min(height - 7, cy + 6); candY++) {
-    // Check left segment starting 8px..40px left of box.x0
+  for (let candY = Math.max(6, cy - 8); candY <= Math.min(height - 7, cy + 8); candY++) {
+    // Check left segment starting 6px left of box.x0 (handles crisp white lines AND subtle grey hairlines like @evolving.ai)
     let leftStart = -1;
     let leftEnd = -1;
     let leftRun = 0;
-    for (let x = Math.max(10, Math.round(box.x0 - 8)); x >= 10; x--) {
+    for (let x = Math.max(10, Math.round(box.x0 - 6)); x >= 10; x--) {
       const bCenter = getBright(x, candY);
-      const bAbove = getBright(x, candY - 5);
-      const bBelow = getBright(x, candY + 5);
-      const isThinBrightLine = bCenter > 155 && (bCenter - (bAbove + bBelow) / 2) > 28;
+      const bAbove = getBright(x, candY - 6);
+      const bBelow = getBright(x, candY + 6);
+      const isThinBrightLine = bCenter > 55 && (bCenter - (bAbove + bBelow) / 2) > 16;
       if (isThinBrightLine) {
         if (leftEnd === -1) leftEnd = x;
         leftStart = x;
         leftRun++;
-      } else if (leftRun > 0 && (leftStart - x) > 12) {
+      } else if (leftRun > 0 && (leftStart - x) > 16) {
         break;
       }
     }
 
-    // Check right segment starting 8px..40px right of box.x1
+    // Check right segment starting 6px right of box.x1 (may jump past an adjacent badge icon like [AI] up to 90px wide!)
     let rightStart = -1;
     let rightEnd = -1;
     let rightRun = 0;
-    for (let x = Math.min(width - 11, Math.round(box.x1 + 8)); x < width - 10; x++) {
+    for (let x = Math.min(width - 11, Math.round(box.x1 + 6)); x < width - 10; x++) {
       const bCenter = getBright(x, candY);
-      const bAbove = getBright(x, candY - 5);
-      const bBelow = getBright(x, candY + 5);
-      const isThinBrightLine = bCenter > 155 && (bCenter - (bAbove + bBelow) / 2) > 28;
+      const bAbove = getBright(x, candY - 6);
+      const bBelow = getBright(x, candY + 6);
+      const isThinBrightLine = bCenter > 55 && (bCenter - (bAbove + bBelow) / 2) > 16;
       if (isThinBrightLine) {
         if (rightStart === -1) rightStart = x;
         rightEnd = x;
         rightRun++;
-      } else if (rightRun > 0 && (x - rightEnd) > 12) {
+      } else if (rightRun > 0 && (x - rightEnd) > 16) {
         break;
       }
     }
@@ -632,6 +868,8 @@ function detectDividerBarAroundBox(imgData, width, height, box) {
       bestLineY = candY;
       bestLeftX = leftStart;
       bestRightX = rightEnd;
+      bestGapLeftX = leftEnd;
+      bestGapRightX = rightStart;
     }
   }
 
@@ -641,6 +879,8 @@ function detectDividerBarAroundBox(imgData, width, height, box) {
       lineY: bestLineY,
       lineLeftX: bestLeftX,
       lineRightX: bestRightX,
+      gapLeftX: bestGapLeftX,
+      gapRightX: bestGapRightX,
       boxH
     };
   }
@@ -744,9 +984,14 @@ function eraseRegionCleanly(ctx, width, height, rx0, ry0, rx1, ry1) {
       tr /= cnt; tg /= cnt; tb /= cnt;
       br /= cnt; bg /= cnt; bb /= cnt;
 
-      let r = tr * (1 - ty) + br * ty;
-      let g = tg * (1 - ty) + bg * ty;
-      let b = tb * (1 - ty) + bb * ty;
+      // Guard against bright white headline letters immediately below a divider bar bleeding upward into the brand strip
+      const topLuma = tr * 0.299 + tg * 0.587 + tb * 0.114;
+      const botLuma = br * 0.299 + bg * 0.587 + bb * 0.114;
+      const useTopOnly = (botLuma > 125 && topLuma < 85);
+
+      let r = useTopOnly ? tr : (tr * (1 - ty) + br * ty);
+      let g = useTopOnly ? tg : (tg * (1 - ty) + bg * ty);
+      let b = useTopOnly ? tb : (tb * (1 - ty) + bb * ty);
 
       // Gentle horizontal edge feathering at left/right 12% of patch
       const edgeDist = Math.min(tx, 1 - tx);
@@ -811,12 +1056,12 @@ function findHorizontalDividerCandidateRows(img) {
     return data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
   };
 
-  const yStart = Math.floor(H * 0.38);
-  const yEnd = Math.floor(H * 0.78);
-  const leftX1 = Math.floor(W * 0.12);
-  const leftX2 = Math.floor(W * 0.36);
-  const rightX1 = Math.floor(W * 0.64);
-  const rightX2 = Math.floor(W * 0.88);
+  const yStart = Math.floor(H * 0.36);
+  const yEnd = Math.floor(H * 0.82);
+  const leftX1 = Math.floor(W * 0.10);
+  const leftX2 = Math.floor(W * 0.35);
+  const rightX1 = Math.floor(W * 0.65);
+  const rightX2 = Math.floor(W * 0.90);
 
   const hits = [];
   for (let y = yStart; y <= yEnd; y++) {
@@ -826,17 +1071,17 @@ function findHorizontalDividerCandidateRows(img) {
       const cL = getLuma(x, y);
       const aL = getLuma(x, y - 6);
       const bL = getLuma(x, y + 6);
-      if (cL > 160 && (cL - (aL + bL) * 0.5) > 30) leftLinePx++;
+      if (cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6))) leftLinePx++;
     }
     for (let x = rightX1; x <= rightX2; x += 2) {
       const cL = getLuma(x, y);
       const aL = getLuma(x, y - 6);
       const bL = getLuma(x, y + 6);
-      if (cL > 160 && (cL - (aL + bL) * 0.5) > 30) rightLinePx++;
+      if (cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6))) rightLinePx++;
     }
     const leftRatio = leftLinePx / Math.max(1, (leftX2 - leftX1) / 2);
     const rightRatio = rightLinePx / Math.max(1, (rightX2 - rightX1) / 2);
-    if (leftRatio >= 0.55 && rightRatio >= 0.55) {
+    if (leftRatio >= 0.42 && rightRatio >= 0.42) {
       hits.push({ y, score: leftRatio + rightRatio });
     }
   }
@@ -959,6 +1204,101 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
 }
 
 /**
+ * Geometry-based fallback for editorial cover divider bars (──── [LOGO / ICON] ────):
+ * Detects a symmetrical horizontal divider bar with a centered brand gap above a dark editorial headline zone,
+ * even when the competitor uses a graphical icon, boxed badge (e.g. EVOLVING [AI]), or when sourceUsername is unknown.
+ */
+function detectStandaloneDividerBarLockup(imgData, W, H, dividerRows) {
+  if (!Array.isArray(dividerRows) || dividerRows.length === 0) return null;
+
+  const getLuma = (x, y) => {
+    const ix = Math.max(0, Math.min(W - 1, Math.round(x)));
+    const iy = Math.max(0, Math.min(H - 1, Math.round(y)));
+    const p = (iy * W + ix) * 4;
+    return imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+  };
+
+  for (const dy of dividerRows) {
+    if (dy < H * 0.36 || dy > H * 0.84) continue;
+
+    // Verify dark editorial headline backdrop below the divider row (avoids bright sunlit horizon lines in photos)
+    let darkBelow = 0, sampleBelow = 0;
+    const checkY1 = Math.min(H - 1, dy + Math.round(H * 0.22));
+    for (let y = dy + 16; y < checkY1; y += 4) {
+      for (let x = Math.round(W * 0.08); x < Math.round(W * 0.92); x += 8) {
+        if (getLuma(x, y) < 55) darkBelow++;
+        sampleBelow++;
+      }
+    }
+    if (sampleBelow === 0 || (darkBelow / sampleBelow) < 0.38) continue;
+
+    // Find left & right horizontal line extents on row dy (supports crisp white & subtle grey hairlines)
+    const midX = Math.round(W / 2);
+    let leftEnd = -1, leftStart = -1, leftRun = 0;
+    for (let x = midX - Math.round(W * 0.04); x >= 10; x--) {
+      const cL = getLuma(x, dy);
+      const aL = getLuma(x, dy - 6);
+      const bL = getLuma(x, dy + 6);
+      const isLine = cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6));
+      if (isLine) {
+        if (leftEnd === -1) leftEnd = x;
+        leftStart = x;
+        leftRun++;
+      } else if (leftRun > 0 && (leftStart - x) > 16) {
+        break;
+      }
+    }
+
+    let rightStart = -1, rightEnd = -1, rightRun = 0;
+    for (let x = midX + Math.round(W * 0.04); x < W - 10; x++) {
+      const cL = getLuma(x, dy);
+      const aL = getLuma(x, dy - 6);
+      const bL = getLuma(x, dy + 6);
+      const isLine = cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6));
+      if (isLine) {
+        if (rightStart === -1) rightStart = x;
+        rightEnd = x;
+        rightRun++;
+      } else if (rightRun > 0 && (x - rightEnd) > 16) {
+        break;
+      }
+    }
+
+    const gapW = rightStart - leftEnd;
+    if (
+      leftRun >= W * 0.08 &&
+      rightRun >= W * 0.08 &&
+      gapW >= W * 0.06 &&
+      gapW <= W * 0.46 &&
+      Math.abs(((leftEnd + rightStart) / 2) - midX) <= W * 0.10
+    ) {
+      // Confirm there is actual logo/text brightness inside the gap
+      let brightInGap = 0;
+      const halfH = Math.max(12, Math.round(H * 0.013));
+      for (let y = Math.max(0, dy - halfH); y <= Math.min(H - 1, dy + halfH); y++) {
+        for (let x = leftEnd + 4; x < rightStart - 4; x++) {
+          if (getLuma(x, y) > 155) brightInGap++;
+        }
+      }
+      if (brightInGap >= 45) {
+        return {
+          zone: 'divider_geometry_lockup',
+          text: '[DIVIDER_BRAND_LOCKUP]',
+          score: 0.92,
+          bbox: {
+            x0: leftEnd + 4,
+            y0: Math.max(0, dy - halfH),
+            x1: rightStart - 4,
+            y1: Math.min(H - 1, dy + halfH)
+          }
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Performs complete competitor-brand erasure and native destination-brand replacement on a single carousel/photo slide.
  */
 async function brandSwapSingleSlide(imagePath, options = {}) {
@@ -1017,6 +1357,15 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     ).trim().toUpperCase();
 
     const fullImgData = ctx.getImageData(0, 0, W, H).data;
+
+    // Universal graphical divider-bar fallback: if OCR missed an icon/boxed logo (or no sourceUsername was given),
+    // still catch symmetrical ──── [LOGO] ──── cover lockups automatically!
+    if (detections.length === 0) {
+      const dividerRows = findHorizontalDividerCandidateRows(img);
+      const geomLockup = detectStandaloneDividerBarLockup(fullImgData, W, H, dividerRows);
+      if (geomLockup) detections.push(geomLockup);
+    }
+
     let detectedDividerInfo = null;
     let detectedHeadlineAnchorY = null;
 
@@ -1027,7 +1376,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       const centerX = (box.x0 + box.x1) / 2;
       const centerY = (box.y0 + box.y1) / 2;
 
-      // Check for flanking horizontal divider bar (e.g. ────── TECHNOLOGY ──────)
+      // Check for flanking horizontal divider bar (e.g. ────── TECHNOLOGY ────── or ────── EVOLVING [AI] ──────)
       const divider = detectDividerBarAroundBox(fullImgData, W, H, box);
       det.hasDivider = Boolean(divider.found);
       if (divider.found && !detectedDividerInfo) {
@@ -1042,14 +1391,27 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
         detectedHeadlineAnchorY = box.y1;
       }
 
-      // Erase competitor wordmark cleanly (and old divider line if present so we can redraw perfectly tailored to OUR brand width!)
+      // Erase competitor wordmark + any adjacent boxed badge/icon cleanly across the entire divider center gap!
       const padX = Math.max(10, Math.round(boxH * 0.45));
-      const padY = Math.max(7, Math.round(boxH * 0.38));
+      const padY = Math.max(8, Math.round(boxH * 0.42));
+
+      let eraseX0 = box.x0 - padX;
+      let eraseX1 = box.x1 + padX;
+      let eraseY0 = box.y0 - padY;
+      let eraseY1 = box.y1 + padY;
 
       if (divider.found) {
         eraseRegionCleanly(ctx, W, H, divider.lineLeftX - 4, divider.lineY - 5, divider.lineRightX + 4, divider.lineY + 5);
+        // Span the full gap between left & right divider lines so boxed glyphs like EVOLVING [AI] vanish 100%
+        if (typeof divider.gapLeftX === 'number' && typeof divider.gapRightX === 'number') {
+          const halfGapH = Math.min(18, Math.max(12, Math.round(boxH * 0.55)));
+          eraseX0 = Math.min(eraseX0, divider.gapLeftX - 4);
+          eraseX1 = Math.max(eraseX1, divider.gapRightX + 4);
+          eraseY0 = Math.min(eraseY0, divider.lineY - halfGapH);
+          eraseY1 = Math.max(eraseY1, divider.lineY + halfGapH);
+        }
       }
-      const bgStats = eraseRegionCleanly(ctx, W, H, box.x0 - padX, box.y0 - padY, box.x1 + padX, box.y1 + padY);
+      const bgStats = eraseRegionCleanly(ctx, W, H, eraseX0, eraseY0, eraseX1, eraseY1);
 
       // Auto-contrast color (pure white on dark/photo backgrounds, deep charcoal on light backgrounds)
       const isDarkBg = bgStats.luma < 145;
@@ -1234,6 +1596,7 @@ module.exports = {
   eraseRegionCleanly,
   resolveThemeAccent,
   recolorEditorialHeadlineTheme,
+  selectEditorialPowerWords,
   rgbToHsl,
   hslToRgb
 };

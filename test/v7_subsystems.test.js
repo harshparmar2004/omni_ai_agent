@@ -888,6 +888,36 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       });
       assert.strictEqual(blindRes.recoloredCount, 1, 'Universal theme recolorer must still work even with empty sourceUsername');
       assert.strictEqual(blindRes.slideReports[0].themeRecolor.targetHex, '#CCFF00');
+
+      // All-White Editorial Headline proof (e.g. @evolving.ai with ──── EVOLVING [AI] ──── + 100% white headline)
+      const c3 = createCanvas(1080, 1350);
+      const ctx3 = c3.getContext('2d');
+      ctx3.fillStyle = '#080A0D';
+      ctx3.fillRect(0, 0, 1080, 1350);
+      ctx3.fillStyle = '#999999';
+      ctx3.fillRect(40, 919, 340, 2);
+      ctx3.fillRect(700, 919, 340, 2);
+      ctx3.fillStyle = '#FFFFFF';
+      ctx3.font = '900 24px Arial';
+      ctx3.textAlign = 'center';
+      ctx3.textBaseline = 'middle';
+      ctx3.fillText('EVOLVING AI', 540, 920);
+      ctx3.font = '900 66px Arial';
+      ctx3.fillText('ELON MUSK SAYS WE ARE IN', 540, 1020);
+      ctx3.fillText('THE SINGULARITY IN 7 DAYS', 540, 1110);
+      const s3Path = path.join(tmpDir, 'slide_evolving_white.jpg');
+      fs.writeFileSync(s3Path, c3.toBuffer('image/jpeg'));
+
+      const whiteRes = await brandSwapCarouselSlides([s3Path], {
+        sourceUsername: 'evolving.ai',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'evolving_white')
+      });
+      assert.strictEqual(whiteRes.swappedCount, 1, 'All-white @evolving.ai style cover must be brand-swapped');
+      assert.strictEqual(whiteRes.recoloredCount, 1, 'All-white headline must automatically highlight power words in Cult Electric Lime');
+      assert.strictEqual(whiteRes.slideReports[0].themeRecolor.mode, 'all_white_keyword_highlight');
+      assert.strictEqual(whiteRes.slideReports[0].themeRecolor.targetHex, '#CCFF00');
+      assert.ok(whiteRes.slideReports[0].themeRecolor.words.length >= 2, 'Must highlight >= 2 editorial power words');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
