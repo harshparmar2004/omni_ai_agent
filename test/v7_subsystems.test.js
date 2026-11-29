@@ -674,12 +674,14 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       const g = computeNewsVideoFitGeometry(rc.w, rc.h);
       assert.strictEqual(g.boxW, g.fitW, 'Cutout width must match video width exactly (zero horizontal black bars)');
       assert.strictEqual(g.boxH, g.fitH, 'Cutout height must match video height exactly (zero vertical black bars)');
-      assert.ok(g.cardW <= 916 && g.cardH <= 1004, 'Cutout must stay safely within max broadcast bounds');
+      assert.ok(g.cardW <= 988 && g.cardH <= 1004, 'Cutout must stay safely within max broadcast bounds (988x1004)');
       assert.strictEqual(g.cardW % 2, 0, 'Fitted width must be even');
       assert.strictEqual(g.cardH % 2, 0, 'Fitted height must be even');
+      assert.strictEqual(g.logoCenterY, 172, 'Top channel name lockup must remain proudly anchored at top');
+      assert.strictEqual(g.bannerY, 246, 'Red headline card must remain anchored at top');
       assert.strictEqual(g.pillCenterY, 1716, 'Bottom brand pill must stay locked');
       assert.strictEqual(g.stripeY, 1792, 'Bottom red stripe must stay locked');
-      assert.ok(g.cardY >= g.bannerY + g.bannerH + 24, 'Cutout must never collide with red headline card');
+      assert.ok(g.cardY >= g.bannerY + g.bannerH + 38, 'Cutout must have clean breathing room below red headline card');
       const expectedRatio = rc.w / rc.h;
       const actualRatio = g.fitW / g.fitH;
       assert.ok(Math.abs(expectedRatio - actualRatio) < 0.02, `Aspect ratio drift too large for ${rc.w}x${rc.h}: ${expectedRatio} vs ${actualRatio}`);

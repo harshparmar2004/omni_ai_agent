@@ -2638,14 +2638,20 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
 
 /**
  * Computes exact aspect-ratio-preserving video & template geometry for the ABP News TV style broadcast frame.
- * Dynamically resizes the red-outlined rounded cutout to match the EXACT aspect ratio of ANY video
- * (16:9, 1:1, 4:5, 4:3, 9:16, or arbitrary irregular ratios) with ZERO black bars, ZERO distortion,
- * and optically balanced placement of the top logo, red headline card, and locked footer.
+ * - Keeps the Top News Channel Name (Y=172), Red Headline Card (Y=246..582), and Footer Pill/Stripe (Y=1716/1792)
+ *   PROUDLY ANCHORED in place (never shrunk or dragged down into the middle!).
+ * - Gives wide/square videos full commanding width (up to 988px matching the headline card) and tall videos up to 1004px height.
+ * - Places a clean, proportional breathing gap between the headline card and video box with ZERO black bars.
  */
-function computeNewsVideoFitGeometry(inW, inH, maxW = 916, maxH = 1004) {
+function computeNewsVideoFitGeometry(inW, inH, customOptions = {}) {
   const safeW = Math.max(2, Number(inW) || 1080);
   const safeH = Math.max(2, Number(inH) || 1080);
   const srcAspect = safeW / safeH;
+
+  // Full commanding width (988px, matching the headline banner!) for landscape/square videos;
+  // sleek inset max (916x1004) for tall portrait/vertical videos.
+  const maxW = customOptions.maxW || (srcAspect >= 0.95 ? 988 : 916);
+  const maxH = customOptions.maxH || (srcAspect >= 0.95 && srcAspect <= 1.08 ? 948 : 1004);
   const maxAspect = maxW / maxH;
 
   let cardW, cardH;
@@ -2662,20 +2668,20 @@ function computeNewsVideoFitGeometry(inW, inH, maxW = 916, maxH = 1004) {
   cardH = Math.max(2, Math.floor(cardH / 2) * 2);
   const cardX = Math.floor((1080 - cardW) / 2);
 
-  // Cohesive Vertical Balancing: keep [Logo + Red Headline Card + 32px gap + Video Box] unified & optically centered
-  const bannerH = 340;
-  const logoToBannerGap = 68;
-  const logoHalfH = 32;
-  const bannerToVideoGap = 32;
-  const groupHeight = logoHalfH + logoToBannerGap + bannerH + bannerToVideoGap + cardH;
-  const topSafeY = 118;
-  const bottomSafeY = 1656;
-  const groupTopY = Math.max(topSafeY, Math.round(topSafeY + (bottomSafeY - topSafeY - groupHeight) / 2));
+  // Anchored Upper Header & Headline Card (NEVER shrunk down on 16:9 or any ratio!)
+  const logoCenterY = customOptions.logoCenterY !== undefined ? customOptions.logoCenterY : 172;
+  const bannerY = customOptions.bannerY !== undefined ? customOptions.bannerY : 246;
+  const bannerH = customOptions.bannerH !== undefined ? customOptions.bannerH : 336;
+  const bannerBottomY = bannerY + bannerH; // 582px
 
-  const logoCenterY = groupTopY + logoHalfH;
-  const bannerY = logoCenterY + logoToBannerGap;
-  const cardY = Math.floor((bannerY + bannerH + bannerToVideoGap) / 2) * 2;
-  const cardRadius = Math.max(20, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.055)));
+  // Clean, proportional breathing space between Red Headline Card and Video Box
+  const availableBand = 1664 - bannerBottomY; // 1082px
+  const extraSpace = Math.max(0, availableBand - cardH);
+  const autoGap = Math.max(40, Math.min(116, Math.round(40 + extraSpace * 0.16)));
+  const videoGap = customOptions.videoGap !== undefined ? customOptions.videoGap : autoGap;
+
+  const cardY = Math.floor((bannerBottomY + videoGap) / 2) * 2;
+  const cardRadius = Math.max(22, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.052)));
 
   return {
     boxX: cardX,
@@ -2692,6 +2698,7 @@ function computeNewsVideoFitGeometry(inW, inH, maxW = 916, maxH = 1004) {
     logoCenterY,
     bannerY,
     bannerH,
+    videoGap,
     pillCenterY: 1716,
     stripeY: 1792,
     aspectRatio: +(cardW / cardH).toFixed(4)
@@ -2709,7 +2716,7 @@ function computeNewsVideoFitGeometry(inW, inH, maxW = 916, maxH = 1004) {
  */
 async function generateNewsBroadcastOverlay(handle, options = {}) {
   const cleanHandle = (handle || options.page?.handle || 'dainik_news24').replace(/^@+/, '');
-  const rawPageName = (options.pageName || options.page?.name || 'Dainik News 24').trim();
+  const rawPageName = (options.channelName || options.pageName || options.page?.name || 'Dainik News 24').trim();
   const pageName = rawPageName.replace(/^@+/, '');
 
   let rawHookCandidate = (options.hookHeadline || options.headline || '').trim();
@@ -2726,14 +2733,14 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   const hookHeadline = rawHookCandidate;
 
   // Dynamic Ratio-Matched Cutout Geometry (zero black bars; border hugs video cleanly)
-  const fallbackGeom = computeNewsVideoFitGeometry(options.cardW || 916, options.cardH || 1004);
-  const cardW = options.cardW !== undefined ? Math.min(options.cardW, 950) : fallbackGeom.cardW;
+  const fallbackGeom = computeNewsVideoFitGeometry(options.cardW || 916, options.cardH || 1004, options);
+  const cardW = options.cardW !== undefined ? Math.min(options.cardW, 988) : fallbackGeom.cardW;
   const cardH = options.cardH !== undefined ? Math.min(options.cardH, 1040) : fallbackGeom.cardH;
   const cardX = options.cardX !== undefined ? options.cardX : Math.floor((1080 - cardW) / 2);
   const cardY = options.cardY !== undefined ? options.cardY : fallbackGeom.cardY;
   const cardRadius = options.cardRadius !== undefined
     ? options.cardRadius
-    : Math.max(20, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.055)));
+    : Math.max(22, Math.min(40, Math.round(Math.min(cardW, cardH) * 0.052)));
 
   const { createCanvas, loadImage } = require('@napi-rs/canvas');
   const width = 1080;
@@ -2741,7 +2748,7 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  const brandRed = '#E20B17';
+  const brandRed = options.brandColor || '#E20B17';
   const brandRedDark = '#C60713';
   const fontStack = '"RobotoBold", "Nirmala UI", "Noto Sans Devanagari", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 
@@ -2820,20 +2827,15 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.stroke();
   ctx.restore();
 
-  // 3. Headline Banner Geometry (Wider than video cutout: ~91.5% width)
+  // 3. Anchored Headline Banner Geometry (Always prominently up top: Y = 246..582, 988px wide)
   const bannerW = 988;
   const bannerX = Math.round((width - bannerW) / 2); // 46px
-  const bannerH = options.bannerH || 340;
-  const bannerGapAboveVideo = 32;
-  const bannerY = options.bannerY !== undefined
-    ? options.bannerY
-    : Math.max(216, cardY - bannerGapAboveVideo - bannerH);
+  const bannerH = options.bannerH || 336;
+  const bannerY = options.bannerY !== undefined ? options.bannerY : 246;
   const bannerRadius = 44;
 
-  // 4. TOP BRAND LOCKUP: [Brand Icon] [Channel Name in Red] [LIVE Red Box]
-  const logoCenterY = options.logoCenterY !== undefined
-    ? options.logoCenterY
-    : Math.max(120, Math.round(bannerY - 68));
+  // 4. ADJUSTABLE TOP NEWS CHANNEL NAME LOCKUP: [Brand Icon] [Channel Name] [LIVE Badge]
+  const logoCenterY = options.logoCenterY !== undefined ? options.logoCenterY : 172;
   const brandingDir = path.join(__dirname, '..', '..', 'public', 'branding');
   const candidateAvatarPaths = [
     options.avatarPath,
@@ -2846,22 +2848,30 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ].filter(Boolean);
   const existingAvatarPath = candidateAvatarPaths.find(p => fs.existsSync(p));
 
-  const iconSize = 58;
-  const liveBoxW = 114;
-  const liveBoxH = 54;
-  const lockupGap = 16;
+  const showLiveBadge = options.liveBadgeText !== false && options.page?.live_badge_text !== false;
+  const liveBadgeText = typeof options.liveBadgeText === 'string'
+    ? options.liveBadgeText
+    : (typeof options.page?.live_badge_text === 'string' ? options.page.live_badge_text : 'LIVE');
 
-  // Auto-size channel name so lockup always sits comfortably centered
-  let brandFontSize = 48;
+  const iconSize = 68;
+  const lockupGap = 18;
+  ctx.font = `800 32px ${fontStack}`;
+  const liveTextW = showLiveBadge ? ctx.measureText(liveBadgeText).width : 0;
+  const liveBoxW = showLiveBadge ? Math.max(114, Math.round(liveTextW + 38)) : 0;
+  const liveBoxH = 56;
+
+  // Dynamically scale channel name [56px -> 28px] so ANY short or long channel name fits cleanly centered
+  const maxChannelNameW = 940 - iconSize - lockupGap - (showLiveBadge ? (lockupGap + liveBoxW) : 0);
+  let brandFontSize = 56;
   ctx.font = `900 ${brandFontSize}px ${fontStack}`;
   let brandNameW = ctx.measureText(pageName).width;
-  while (brandNameW > 560 && brandFontSize > 30) {
+  while (brandNameW > maxChannelNameW && brandFontSize > 28) {
     brandFontSize -= 2;
     ctx.font = `900 ${brandFontSize}px ${fontStack}`;
     brandNameW = ctx.measureText(pageName).width;
   }
 
-  const totalLockupW = iconSize + lockupGap + brandNameW + lockupGap + liveBoxW;
+  const totalLockupW = iconSize + lockupGap + brandNameW + (showLiveBadge ? (lockupGap + liveBoxW) : 0);
   let cursorX = Math.round((width - totalLockupW) / 2);
 
   // 4A. Brand Icon / Emblem (Circular Avatar with crisp red rim, or Broadcast Red Triangle Emblem)
@@ -2881,30 +2891,29 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
       ctx.beginPath();
       ctx.arc(iconCenterX, logoCenterY, iconSize / 2, 0, Math.PI * 2);
       ctx.strokeStyle = brandRed;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.stroke();
       ctx.restore();
       avatarDrawn = true;
     } catch (_) {}
   }
   if (!avatarDrawn) {
-    // Crisp Red Broadcast Chevron/Triangle Mark
     ctx.save();
     ctx.fillStyle = brandRed;
     ctx.beginPath();
-    ctx.moveTo(iconCenterX, logoCenterY - 26);
-    ctx.lineTo(iconCenterX + 27, logoCenterY + 24);
-    ctx.lineTo(iconCenterX + 10, logoCenterY + 24);
+    ctx.moveTo(iconCenterX, logoCenterY - 28);
+    ctx.lineTo(iconCenterX + 30, logoCenterY + 26);
+    ctx.lineTo(iconCenterX + 12, logoCenterY + 26);
     ctx.lineTo(iconCenterX, logoCenterY + 4);
-    ctx.lineTo(iconCenterX - 10, logoCenterY + 24);
-    ctx.lineTo(iconCenterX - 27, logoCenterY + 24);
+    ctx.lineTo(iconCenterX - 12, logoCenterY + 26);
+    ctx.lineTo(iconCenterX - 30, logoCenterY + 26);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
   cursorX += iconSize + lockupGap;
 
-  // 4B. Channel Wordmark in Bold Broadcast Red
+  // 4B. Channel Wordmark in Bold Broadcast Red (Auto-Scaled & Centered)
   ctx.save();
   ctx.font = `900 ${brandFontSize}px ${fontStack}`;
   ctx.fillStyle = brandRed;
@@ -2914,19 +2923,21 @@ async function generateNewsBroadcastOverlay(handle, options = {}) {
   ctx.restore();
   cursorX += brandNameW + lockupGap;
 
-  // 4C. Solid Crimson [ LIVE ] Rectangular Badge
-  ctx.save();
-  ctx.fillStyle = brandRed;
-  ctx.beginPath();
-  ctx.roundRect(cursorX, logoCenterY - liveBoxH / 2, liveBoxW, liveBoxH, 5);
-  ctx.fill();
+  // 4C. Optional Solid Crimson [ LIVE ] Rectangular Badge
+  if (showLiveBadge) {
+    ctx.save();
+    ctx.fillStyle = brandRed;
+    ctx.beginPath();
+    ctx.roundRect(cursorX, logoCenterY - liveBoxH / 2, liveBoxW, liveBoxH, 6);
+    ctx.fill();
 
-  ctx.font = `800 32px ${fontStack}`;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('LIVE', cursorX + liveBoxW / 2, logoCenterY + 2);
-  ctx.restore();
+    ctx.font = `800 32px ${fontStack}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(liveBadgeText, cursorX + liveBoxW / 2, logoCenterY + 2);
+    ctx.restore();
+  }
 
   // 5. SIGNATURE CRIMSON-RED ROUNDED HEADLINE BANNER CARD
   ctx.save();
@@ -3847,7 +3858,7 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
       }
     }
 
-    const newsGeom = computeNewsVideoFitGeometry(activeW, activeH);
+    const newsGeom = computeNewsVideoFitGeometry(activeW, activeH, options);
     cardW = newsGeom.cardW;
     cardH = newsGeom.cardH;
     cardX = newsGeom.cardX;
