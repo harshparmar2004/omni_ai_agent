@@ -751,12 +751,21 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
 
   await t.test('22. Universal Carousel & Photo Brand-Swap Pipeline (@technology / @pubity / @wealth)', async () => {
     const os = require('os');
-    const { createCanvas } = require('@napi-rs/canvas');
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
     const {
       brandSwapCarouselSlides,
-      matchCompetitorHandleWords
+      matchCompetitorHandleWords,
+      resolveThemeAccent,
+      rgbToHsl
     } = require('../src/core/carouselBrandSwapper');
     const { cleanRawCaption, buildCaption } = require('../src/core/captionBuilder');
+
+    // 0. Per-Page Signature Theme Accent Resolution
+    assert.strictEqual(resolveThemeAccent({ slug: 'cult_information', name: 'Cult Information' }).hex, '#CCFF00');
+    assert.strictEqual(resolveThemeAccent({ slug: 'clubbing', name: 'Clubbing Cult' }).hex, '#39FF14');
+    assert.strictEqual(resolveThemeAccent({ slug: 'movies', name: 'Movie Series 365' }).hex, '#FFB703');
+    assert.strictEqual(resolveThemeAccent({ slug: 'news', name: 'Dainik News 24' }).hex, '#FF1E2D');
+    assert.strictEqual(resolveThemeAccent({ slug: 'gta6', name: 'GTA 6 Updates 007' }).hex, '#F72585');
 
     // 1. Universal Handle Matcher (exact, @handle, fuzzy OCR, multi-word, negative non-matches)
     const sampleWords = [
@@ -809,9 +818,14 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       ctx1.textAlign = 'center';
       ctx1.textBaseline = 'middle';
       ctx1.fillText('TECHNOLOGY', 540, 920);
-      // Giant headline below
-      ctx1.font = '900 92px Arial';
-      ctx1.fillText('AI BREAKTHROUGH', 540, 1060);
+      // Giant two-tone headline below: white + @technology cyan-blue accent word
+      ctx1.font = '900 88px Arial';
+      ctx1.fillStyle = '#FFFFFF';
+      ctx1.fillText('GOOGLE', 310, 1050);
+      ctx1.fillStyle = '#28AEFF';
+      ctx1.fillText('GEMINI', 760, 1050);
+      ctx1.fillStyle = '#FFFFFF';
+      ctx1.fillText('GOES VIRAL NOW', 540, 1170);
       const s1Path = path.join(tmpDir, 'slide_1.jpg');
       fs.writeFileSync(s1Path, c1.toBuffer('image/jpeg'));
 
@@ -831,17 +845,49 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
       fs.writeFileSync(s2Path, c2.toBuffer('image/jpeg'));
 
       const outDir = path.join(tmpDir, 'out');
+      const cultPage = { id: '4', slug: 'cult_information', name: 'Cult Information', handle: '@cult_information' };
       const swapRes = await brandSwapCarouselSlides([s1Path, s2Path], {
         sourceUsername: 'technology',
-        page: { id: '2', slug: 'ai', name: 'Cult Information', handle: '@cult.information' },
+        page: cultPage,
         outputDir: outDir
       });
 
       assert.strictEqual(swapRes.swappedCount, 2, 'Both cover divider-bar slide and inner watermark slide must be swapped');
+      assert.strictEqual(swapRes.recoloredCount, 1, 'Cover slide blue headline accent must be recolored into Cult Electric Lime');
+      assert.strictEqual(swapRes.themeAccent, '#CCFF00', 'Cult Information theme accent must resolve to #CCFF00');
       assert.strictEqual(swapRes.mediaPaths.length, 2, 'Must return updated paths for all slides');
       assert.ok(fs.existsSync(swapRes.mediaPaths[0]) && fs.existsSync(swapRes.mediaPaths[1]), 'Rebranded slide JPGs must exist');
       assert.ok(swapRes.slideReports[0].detections.some(d => d.hasDivider), 'Cover slide must detect and redraw horizontal divider bar');
+      assert.strictEqual(swapRes.slideReports[0].themeRecolor.recolored, true, 'Cover slide must recolor competitor blue accent');
+      assert.strictEqual(swapRes.slideReports[0].themeRecolor.targetHex, '#CCFF00');
       assert.strictEqual(swapRes.slideReports[1].detections.some(d => d.hasDivider), false, 'Inner corner watermark must NOT falsely draw divider bar');
+      assert.strictEqual(swapRes.slideReports[1].themeRecolor.recolored, false, 'Inner UI screenshot must NOT be falsely recolored');
+
+      // Pixel-level proof: confirm blue headline word "GEMINI" is now Cult Electric Lime (~72 deg) with zero blue left
+      const outImg1 = await loadImage(swapRes.mediaPaths[0]);
+      const vc = createCanvas(1080, 1350);
+      const vctx = vc.getContext('2d');
+      vctx.drawImage(outImg1, 0, 0);
+      const vdata = vctx.getImageData(580, 1010, 360, 100).data;
+      let limePx = 0, bluePx = 0;
+      for (let i = 0; i < vdata.length; i += 4) {
+        const hsl = rgbToHsl(vdata[i], vdata[i + 1], vdata[i + 2]);
+        if (hsl.s > 0.5 && hsl.l > 0.25) {
+          if (hsl.h >= 55 && hsl.h <= 92) limePx++;
+          if (hsl.h >= 180 && hsl.h <= 240) bluePx++;
+        }
+      }
+      assert.ok(limePx > 500, `Recolored headline must contain vivid Cult Electric Lime pixels (got ${limePx})`);
+      assert.strictEqual(bluePx, 0, `Zero competitor blue pixels should remain in headline (got ${bluePx})`);
+
+      // Blind mode proof (empty sourceUsername — universal for ANY post without knowing source page)
+      const blindRes = await brandSwapCarouselSlides([s1Path], {
+        sourceUsername: '',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'blind')
+      });
+      assert.strictEqual(blindRes.recoloredCount, 1, 'Universal theme recolorer must still work even with empty sourceUsername');
+      assert.strictEqual(blindRes.slideReports[0].themeRecolor.targetHex, '#CCFF00');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

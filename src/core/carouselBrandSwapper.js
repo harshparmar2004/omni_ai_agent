@@ -34,6 +34,422 @@ function similarity(a, b) {
   return 1 - levenshtein(a, b) / maxLen;
 }
 
+function rgbToHsl(r, g, b) {
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (d > 1e-6) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+  }
+  return { h: (h + 360) % 360, s, l };
+}
+
+function hslToRgb(h, s, l) {
+  const hn = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r1 = 0, g1 = 0, b1 = 0;
+  if (hn < 60) { r1 = c; g1 = x; b1 = 0; }
+  else if (hn < 120) { r1 = x; g1 = c; b1 = 0; }
+  else if (hn < 180) { r1 = 0; g1 = c; b1 = x; }
+  else if (hn < 240) { r1 = 0; g1 = x; b1 = c; }
+  else if (hn < 300) { r1 = x; g1 = 0; b1 = c; }
+  else { r1 = c; g1 = 0; b1 = x; }
+  return [
+    Math.max(0, Math.min(255, Math.round((r1 + m) * 255))),
+    Math.max(0, Math.min(255, Math.round((g1 + m) * 255))),
+    Math.max(0, Math.min(255, Math.round((b1 + m) * 255)))
+  ];
+}
+
+function hueDistance(h1, h2) {
+  const diff = Math.abs(((h1 % 360) + 360) % 360 - ((h2 % 360) + 360) % 360);
+  return Math.min(diff, 360 - diff);
+}
+
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/**
+ * Resolves the signature brand accent color (HSL + hex) for any destination page.
+ * Defaults Cult Information -> Electric Lime (#CCFF00), Clubbing Cult -> Neon Green (#39FF14),
+ * Movie Series 365 -> Cinematic Gold (#FFB703), Dainik News 24 -> Broadcast Red (#FF1E2D), GTA 6 -> Vice Magenta (#F72585).
+ */
+function resolveThemeAccent(page = {}, explicitAccentHex = null) {
+  const THEME_PALETTE = {
+    video_essay: { hex: '#CCFF00', label: 'Cult Electric Lime' },
+    clubbing: { hex: '#39FF14', label: 'Clubbing Cult Neon Green' },
+    movies: { hex: '#FFB703', label: 'Cinematic Gold' },
+    news_broadcast: { hex: '#FF1E2D', label: 'Broadcast Crimson' },
+    gta6: { hex: '#F72585', label: 'Vice City Magenta' },
+    cherry: { hex: '#FF3366', label: 'Cherry Rose' }
+  };
+
+  let theme = 'video_essay';
+  try {
+    const { resolvePageTheme } = require('../utils/ffmpegHelper');
+    if (typeof resolvePageTheme === 'function') {
+      theme = resolvePageTheme(page);
+    }
+  } catch (_) {}
+
+  const customHex = explicitAccentHex || page.accent_color || page.theme_color || null;
+  const chosenHex = (customHex && hexToRgb(customHex))
+    ? (customHex.startsWith('#') ? customHex.toUpperCase() : `#${customHex.toUpperCase()}`)
+    : (THEME_PALETTE[theme]?.hex || '#CCFF00');
+
+  const rgb = hexToRgb(chosenHex) || [204, 255, 0];
+  const hsl = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+
+  return {
+    theme,
+    hex: chosenHex,
+    label: THEME_PALETTE[theme]?.label || 'Custom Brand Accent',
+    r: rgb[0],
+    g: rgb[1],
+    b: rgb[2],
+    h: hsl.h,
+    s: Math.max(0.88, hsl.s),
+    l: hsl.l
+  };
+}
+
+/**
+ * Analyzes saturated pixels inside a region to find a dominant single-hue editorial accent color.
+ */
+function findDominantHueInRegion(data, W, H, x0, y0, x1, y1) {
+  const rx0 = Math.max(0, Math.floor(x0));
+  const ry0 = Math.max(0, Math.floor(y0));
+  const rx1 = Math.min(W, Math.ceil(x1));
+  const ry1 = Math.min(H, Math.ceil(y1));
+  const totalPx = Math.max(1, (rx1 - rx0) * (ry1 - ry0));
+
+  const bins = new Float64Array(36); // 10-degree bins
+  let satPx = 0;
+
+  for (let y = ry0; y < ry1; y++) {
+    for (let x = rx0; x < rx1; x++) {
+      const p = (y * W + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
+      const luma = r * 0.299 + g * 0.587 + b * 0.114;
+      if (chroma < 34 || luma < 32) continue;
+      const hsl = rgbToHsl(r, g, b);
+      if (hsl.s < 0.24) continue;
+      satPx++;
+      const bin = Math.floor(hsl.h / 10) % 36;
+      bins[bin] += hsl.s * (chroma / 255);
+    }
+  }
+
+  if (satPx < 40) return { found: false, satRatio: 0, dominance: 0 };
+
+  // Find peak 3-bin (30-degree) window for circular hue smoothness
+  let bestBin = 0;
+  let bestWeight = 0;
+  let totalWeight = 0;
+  for (let i = 0; i < 36; i++) totalWeight += bins[i];
+
+  for (let i = 0; i < 36; i++) {
+    const w = bins[(i + 35) % 36] + bins[i] + bins[(i + 1) % 36];
+    if (w > bestWeight) {
+      bestWeight = w;
+      bestBin = i;
+    }
+  }
+
+  // Compute circular mean hue around peak (+/- 45 deg)
+  const peakHue = bestBin * 10 + 5;
+  let sinSum = 0, cosSum = 0, clusterPx = 0, clusterWeight = 0;
+  for (let i = 0; i < 36; i++) {
+    const binHue = i * 10 + 5;
+    if (hueDistance(binHue, peakHue) <= 45) {
+      const rad = (binHue * Math.PI) / 180;
+      sinSum += Math.sin(rad) * bins[i];
+      cosSum += Math.cos(rad) * bins[i];
+      clusterWeight += bins[i];
+    }
+  }
+
+  const meanHue = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+  for (let y = ry0; y < ry1; y++) {
+    for (let x = rx0; x < rx1; x++) {
+      const p = (y * W + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (chroma < 30) continue;
+      const hsl = rgbToHsl(r, g, b);
+      if (hsl.s >= 0.22 && hueDistance(hsl.h, meanHue) <= 46) clusterPx++;
+    }
+  }
+
+  return {
+    found: true,
+    hue: meanHue,
+    clusterPx,
+    satPx,
+    satRatio: clusterPx / totalPx,
+    dominance: totalWeight > 0 ? clusterWeight / totalWeight : 0
+  };
+}
+
+/**
+ * Remaps all pixels matching sourceHue inside [x0..x1, y0..y1] into targetAccent's hue/saturation
+ * while preserving original typography shading, glossy/icy internal texture, and smooth anti-aliased edges.
+ */
+function remapHueInBox(data, W, H, x0, y0, x1, y1, sourceHue, targetAccent, hueTolerance = 52) {
+  const rx0 = Math.max(0, Math.floor(x0));
+  const ry0 = Math.max(0, Math.floor(y0));
+  const rx1 = Math.min(W, Math.ceil(x1));
+  const ry1 = Math.min(H, Math.ceil(y1));
+  let recoloredPx = 0;
+
+  for (let y = ry0; y < ry1; y++) {
+    for (let x = rx0; x < rx1; x++) {
+      const p = (y * W + x) * 4;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
+      if (chroma < 10) continue;
+
+      const hsl = rgbToHsl(r, g, b);
+      if (hsl.s < 0.08) continue;
+
+      const dist = hueDistance(hsl.h, sourceHue);
+      if (dist > hueTolerance) continue;
+
+      // Smooth feathering near hue boundary so anti-aliased fringes blend with zero halo
+      const hueBlend = dist <= hueTolerance * 0.72
+        ? 1.0
+        : Math.max(0, 1 - (dist - hueTolerance * 0.72) / (hueTolerance * 0.28));
+
+      // Preserve original shading/texture depth while matching target accent's luminous punch
+      const newH = targetAccent.h;
+      const boostedSat = Math.min(1.0, Math.max(hsl.s, hsl.s * 0.35 + targetAccent.s * 0.65));
+      const newS = hsl.s * (1 - hueBlend) + boostedSat * hueBlend;
+
+      // Subtle lightness calibration: maps mid-tone competitor blues/oranges cleanly onto vibrant Electric Lime / theme lightness
+      let newL = hsl.l;
+      if (hsl.l >= 0.20 && hsl.l <= 0.78) {
+        const lShift = (targetAccent.l - 0.50) * 0.45;
+        newL = Math.max(0.14, Math.min(0.84, hsl.l * 0.96 + lShift));
+      }
+
+      const [nr, ng, nb] = hslToRgb(newH, newS, newL);
+      data[p] = Math.round(r * (1 - hueBlend) + nr * hueBlend);
+      data[p + 1] = Math.round(g * (1 - hueBlend) + ng * hueBlend);
+      data[p + 2] = Math.round(b * (1 - hueBlend) + nb * hueBlend);
+      recoloredPx++;
+    }
+  }
+  return recoloredPx;
+}
+
+/**
+ * Universally detects & recolors editorial headline highlight words (e.g. @technology blue, @pubity gold,
+ * @wealth green, @raptv orange) into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00).
+ * Safe on ALL posts: never alters upper photographs, product logos, tweets, or normal photos.
+ */
+async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
+  const {
+    dividerInfo = null,
+    headlineAnchorY = null,
+    worker = null,
+    themeAccent = resolveThemeAccent(options.page || {}, options.accentHex || null)
+  } = options;
+
+  const imgObj = ctx.getImageData(0, 0, W, H);
+  const data = imgObj.data;
+
+  // MODE 1: Known editorial headline top boundary (either a horizontal divider bar ──── BRAND ────
+  // OR a centered brand wordmark sitting directly above the lower headline block, e.g. Outro slides!)
+  const anchorY = (dividerInfo && dividerInfo.found)
+    ? Math.round(dividerInfo.lineY + 12)
+    : (typeof headlineAnchorY === 'number' && headlineAnchorY > H * 0.35 && headlineAnchorY < H * 0.88)
+      ? Math.round(headlineAnchorY + 8)
+      : null;
+
+  if (anchorY !== null) {
+    const hy0 = Math.min(H - 30, anchorY);
+    const hy1 = H;
+    if (hy1 - hy0 >= 60) {
+      const dom = findDominantHueInRegion(data, W, H, 0, hy0, W, hy1);
+      if (
+        dom.found &&
+        dom.satRatio >= 0.006 &&
+        dom.dominance >= 0.55 &&
+        hueDistance(dom.hue, themeAccent.h) >= 18
+      ) {
+        const px = remapHueInBox(data, W, H, 0, hy0, W, hy1, dom.hue, themeAccent, 54);
+        if (px >= 120) {
+          ctx.putImageData(imgObj, 0, 0);
+          return {
+            recolored: true,
+            mode: (dividerInfo && dividerInfo.found) ? 'divider_headline_band' : 'centered_brand_headline_band',
+            sourceHue: Math.round(dom.hue),
+            targetHex: themeAccent.hex,
+            recoloredPx: px
+          };
+        }
+      }
+    }
+    return { recolored: false, mode: 'anchored_headline_band' };
+  }
+
+  // MODE 2: Universal Non-Divider Editorial Slide / Single Image Post (works even with ZERO source handle!)
+  // Uses inverted bright-text binarization so Tesseract reads 100% of bold white+colored headlines cleanly.
+  if (!worker) return { recolored: false, mode: 'none' };
+
+  const { createCanvas } = require('@napi-rs/canvas');
+  const candidateBands = [
+    { name: 'bottom_headline', sy: Math.round(H * 0.50), sh: Math.round(H * 0.50) },
+    { name: 'top_headline', sy: 0, sh: Math.round(H * 0.36) }
+  ];
+
+  const minWordH = Math.max(36, Math.round(H * 0.032));
+  const maxWordH = Math.round(H * 0.16);
+  let totalRecoloredPx = 0;
+  let lastSourceHue = null;
+  let matchedWords = [];
+
+  for (const band of candidateBands) {
+    if (band.sh < 80) continue;
+
+    // Fast pre-check: skip band immediately if there aren't enough saturated pixels to hold colored headline words
+    const bandDom = findDominantHueInRegion(data, W, H, 0, band.sy, W, band.sy + band.sh);
+    if (!bandDom.found || bandDom.satRatio < 0.005) continue;
+
+    // Prepare high-contrast dark-ink-on-white-paper buffer for bright headlines on dark backdrops
+    const c = createCanvas(W, band.sh);
+    const cctx = c.getContext('2d');
+    cctx.drawImage(img, 0, band.sy, W, band.sh, 0, 0, W, band.sh);
+    const binObj = cctx.getImageData(0, 0, W, band.sh);
+    const bd = binObj.data;
+    for (let i = 0; i < bd.length; i += 4) {
+      const maxCh = Math.max(bd[i], bd[i + 1], bd[i + 2]);
+      const v = maxCh >= 135 ? 0 : 255;
+      bd[i] = v; bd[i + 1] = v; bd[i + 2] = v; bd[i + 3] = 255;
+    }
+    cctx.putImageData(binObj, 0, 0);
+
+    let words = [];
+    try {
+      const res = await worker.recognize(c.toBuffer('image/png'), {}, { blocks: true });
+      words = extractWordsFromTesseract(res.data);
+    } catch (_) {
+      continue;
+    }
+
+    // Keep only crisp, high-confidence bold editorial headline words (rejects photo noise & tiny tweet text)
+    const bigWords = words
+      .map(w => ({
+        text: String(w.text || '').trim(),
+        clean: String(w.text || '').replace(/[^a-z0-9]/gi, ''),
+        confidence: w.confidence || 0,
+        bbox: {
+          x0: w.bbox.x0,
+          y0: band.sy + w.bbox.y0,
+          x1: w.bbox.x1,
+          y1: band.sy + w.bbox.y1
+        }
+      }))
+      .filter(w => {
+        const bh = w.bbox.y1 - w.bbox.y0;
+        const bw = w.bbox.x1 - w.bbox.x0;
+        const isAlphaWord = w.clean.length >= 2 && /[a-z]/i.test(w.clean);
+        const isBigDigit = /^\d{1,4}$/.test(w.clean) && bh >= minWordH;
+        return (isAlphaWord || isBigDigit) && bh >= minWordH && bh <= maxWordH && bw >= 18 && w.confidence >= 55;
+      });
+
+    if (bigWords.length < 3) continue;
+
+    // Classify each large headline word as Neutral (white/light) vs Colored Highlight
+    let neutralWords = [];
+    const coloredWords = [];
+
+    for (const w of bigWords) {
+      const { x0, y0, x1, y1 } = w.bbox;
+      let brightPx = 0, satBrightPx = 0;
+      const wordDom = findDominantHueInRegion(data, W, H, x0, y0, x1, y1);
+
+      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
+          const p = (y * W + x) * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const maxCh = Math.max(r, g, b);
+          if (maxCh < 115) continue;
+          brightPx++;
+          const chroma = maxCh - Math.min(r, g, b);
+          const hsl = rgbToHsl(r, g, b);
+          if (chroma >= 40 && hsl.s >= 0.30) satBrightPx++;
+        }
+      }
+
+      if (brightPx < 40) continue;
+      const coloredRatio = satBrightPx / brightPx;
+      if (coloredRatio < 0.12) {
+        neutralWords.push(w);
+      } else if (coloredRatio >= 0.30 && wordDom.found && wordDom.dominance >= 0.65) {
+        coloredWords.push({ ...w, hue: wordDom.hue, coloredRatio });
+      }
+    }
+
+    // Editorial two-tone signature guard: MUST have >= 2 neutral headline words AND >= 1 vivid colored highlight word
+    if (neutralWords.length < 2 || coloredWords.length < 1) continue;
+
+    // Consensus highlight hue across all colored headline words
+    const primaryHue = coloredWords[0].hue;
+    const consistentColored = coloredWords.filter(w => hueDistance(w.hue, primaryHue) <= 45);
+    if (consistentColored.length === 0) continue;
+    if (hueDistance(primaryHue, themeAccent.h) < 18) continue;
+
+    // Remap the consensus hue cleanly across the exact Y-span of the confirmed headline block
+    // (captures every single colored word, digit, and anti-aliased edge while staying strictly inside the headline block!)
+    const allHeadlineWords = [...neutralWords, ...consistentColored];
+    const blockY0 = Math.max(band.sy, Math.min(...allHeadlineWords.map(w => w.bbox.y0)) - 8);
+    const blockY1 = Math.min(H, Math.max(...allHeadlineWords.map(w => w.bbox.y1)) + 8);
+    const blockDom = findDominantHueInRegion(data, W, H, 0, blockY0, W, blockY1);
+
+    if (blockDom.found && blockDom.dominance >= 0.55) {
+      const px = remapHueInBox(data, W, H, 0, blockY0, W, blockY1, primaryHue, themeAccent, 54);
+      if (px >= 120) {
+        totalRecoloredPx += px;
+        lastSourceHue = Math.round(primaryHue);
+        matchedWords.push(...consistentColored.map(w => w.text));
+      }
+    }
+  }
+
+  if (totalRecoloredPx >= 120) {
+    ctx.putImageData(imgObj, 0, 0);
+    return {
+      recolored: true,
+      mode: 'ocr_headline_block',
+      sourceHue: lastSourceHue,
+      targetHex: themeAccent.hex,
+      recoloredPx: totalRecoloredPx,
+      words: matchedWords
+    };
+  }
+
+  return { recolored: false, mode: 'none' };
+}
+
 /**
  * Extracts word-level bounding boxes from a tesseract.js recognition result (v5–v7 compatible).
  */
@@ -582,10 +998,11 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     const W = img.width;
     const H = img.height;
 
-    const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms);
-    if (detections.length === 0) {
-      return { swapped: false, outputPath: absPath, detections: [] };
-    }
+    const themeAccent = resolveThemeAccent(page, options.accentHex || null);
+    const hasCompetitorTarget = Boolean(sourceUsername || (options.extraCompetitorTerms && options.extraCompetitorTerms.length > 0));
+    const detections = hasCompetitorTarget
+      ? await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms)
+      : [];
 
     const canvas = createCanvas(W, H);
     const ctx = canvas.getContext('2d');
@@ -600,6 +1017,8 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     ).trim().toUpperCase();
 
     const fullImgData = ctx.getImageData(0, 0, W, H).data;
+    let detectedDividerInfo = null;
+    let detectedHeadlineAnchorY = null;
 
     for (const det of detections) {
       const box = det.bbox;
@@ -611,6 +1030,17 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       // Check for flanking horizontal divider bar (e.g. ────── TECHNOLOGY ──────)
       const divider = detectDividerBarAroundBox(fullImgData, W, H, box);
       det.hasDivider = Boolean(divider.found);
+      if (divider.found && !detectedDividerInfo) {
+        detectedDividerInfo = divider;
+      } else if (
+        !detectedHeadlineAnchorY &&
+        Math.abs(centerX - W / 2) < W * 0.16 &&
+        box.y1 > H * 0.36 &&
+        box.y1 < H * 0.86
+      ) {
+        // Centered brand wordmark sitting above an editorial outro/cover headline block (e.g. Slide 5)
+        detectedHeadlineAnchorY = box.y1;
+      }
 
       // Erase competitor wordmark cleanly (and old divider line if present so we can redraw perfectly tailored to OUR brand width!)
       const padX = Math.max(10, Math.round(boxH * 0.45));
@@ -641,19 +1071,19 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       }
 
       if (divider.found) {
-        // Cover-Slide Divider-Bar Style: ────── OUR BRAND ──────
+        // Cover-Slide Divider-Bar Style: ────── OUR BRAND ────── (flanking bars tinted in our page's theme color!)
         const anchorX = Math.round(W / 2);
         const anchorY = divider.lineY;
         const measured = drawTrackedText(ctx, rawBrandLabel, anchorX, anchorY, tracking, 'center');
 
-        // Redraw crisp flanking horizontal divider lines tailored cleanly to OUR brand width
+        // Redraw crisp flanking horizontal divider lines tailored cleanly to OUR brand width in theme accent color
         const barGap = 20;
         const leftEnd = Math.round(measured.leftX - barGap);
         const rightStart = Math.round(measured.rightX + barGap);
 
-        ctx.shadowBlur = 4;
-        ctx.strokeStyle = textColor;
-        ctx.lineWidth = 2.5;
+        ctx.shadowBlur = 6;
+        ctx.strokeStyle = isDarkBg ? themeAccent.hex : textColor;
+        ctx.lineWidth = 3.0;
         ctx.lineCap = 'round';
         if (leftEnd > divider.lineLeftX + 12) {
           ctx.beginPath();
@@ -684,6 +1114,24 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       ctx.restore();
     }
 
+    // Universal Theme Color Harmonizer:
+    // Automatically transforms competitor headline highlight colors (e.g. @technology blue, @pubity gold, @wealth green)
+    // into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00) on ANY editorial cover/photo post!
+    let themeRecolor = { recolored: false, mode: 'disabled' };
+    if (options.recolorHeadlineAccent !== false) {
+      themeRecolor = await recolorEditorialHeadlineTheme(ctx, img, W, H, {
+        dividerInfo: detectedDividerInfo,
+        headlineAnchorY: detectedHeadlineAnchorY,
+        worker: localWorker,
+        page,
+        themeAccent
+      });
+    }
+
+    if (detections.length === 0 && !themeRecolor.recolored) {
+      return { swapped: false, outputPath: absPath, detections: [], themeRecolor };
+    }
+
     const dir = outputDir || path.dirname(absPath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const base = path.basename(absPath, ext);
@@ -694,6 +1142,8 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     return {
       swapped: true,
       outputPath: outPath,
+      themeAccent: themeAccent.hex,
+      themeRecolor,
       detections: detections.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), hasDivider: Boolean(d.hasDivider), bbox: d.bbox }))
     };
   } catch (err) {
@@ -708,28 +1158,28 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
 
 /**
  * Processes ALL slides of an Instagram carousel (or single photo post) in one fast pass,
- * reusing a single OCR worker to detect & replace the source page's handle/logo with OUR destination page's brand.
+ * reusing a single OCR worker to detect & replace the source page's handle/logo with OUR destination page's brand
+ * AND universally recolor competitor headline highlight colors into our destination page's theme color.
  */
 async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
   if (!Array.isArray(mediaPaths) || mediaPaths.length === 0) {
-    return { mediaPaths: [], swappedCount: 0, slideReports: [] };
+    return { mediaPaths: [], swappedCount: 0, recoloredCount: 0, slideReports: [] };
   }
 
   const { sourceUsername = '', page = {}, outputDir = null, brandText = null } = options;
-  if (!sourceUsername && !options.extraCompetitorTerms?.length) {
-    return { mediaPaths: [...mediaPaths], swappedCount: 0, slideReports: [] };
-  }
+  const themeAccent = resolveThemeAccent(page, options.accentHex || null);
 
   let worker = null;
   const updatedPaths = [];
   const slideReports = [];
   let swappedCount = 0;
+  let recoloredCount = 0;
 
   try {
     const Tesseract = require('tesseract.js');
     worker = await Tesseract.createWorker('eng');
 
-    console.log(`[Carousel Brand Swapper] 🔍 Scanning ${mediaPaths.length} slide(s) from @${sourceUsername} -> Rebranding for ${page.name || page.handle || 'Destination Page'}...`);
+    console.log(`[Carousel Brand Swapper] 🔍 Scanning ${mediaPaths.length} slide(s)${sourceUsername ? ` from @${sourceUsername}` : ''} -> Rebranding for ${page.name || page.handle || 'Destination Page'} (Theme Accent: ${themeAccent.hex})...`);
 
     for (let i = 0; i < mediaPaths.length; i++) {
       const slidePath = mediaPaths[i];
@@ -739,14 +1189,20 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
         worker,
         outputDir,
         brandText,
+        accentHex: options.accentHex || null,
+        recolorHeadlineAccent: options.recolorHeadlineAccent,
         extraCompetitorTerms: options.extraCompetitorTerms || []
       });
 
       if (res.swapped) {
         swappedCount++;
-        console.log(`[Carousel Brand Swapper] ✅ Slide ${i + 1}/${mediaPaths.length}: Replaced ${res.detections.length} competitor mark(s) [${res.detections.map(d => `${d.matchedText}@${d.zone}`).join(', ')}]`);
+        const recolorTag = res.themeRecolor?.recolored
+          ? ` + Headline themed ${res.themeRecolor.sourceHue}° -> ${res.themeRecolor.targetHex} (${res.themeRecolor.mode})`
+          : '';
+        if (res.themeRecolor?.recolored) recoloredCount++;
+        console.log(`[Carousel Brand Swapper] ✅ Slide ${i + 1}/${mediaPaths.length}: Replaced ${res.detections.length} competitor mark(s) [${res.detections.map(d => `${d.matchedText}@${d.zone}`).join(', ')}]${recolorTag}`);
       } else {
-        console.log(`[Carousel Brand Swapper] ℹ️ Slide ${i + 1}/${mediaPaths.length}: No competitor watermark found (preserved clean original).`);
+        console.log(`[Carousel Brand Swapper] ℹ️ Slide ${i + 1}/${mediaPaths.length}: Clean slide (no competitor mark or colored headline found).`);
       }
 
       updatedPaths.push(res.outputPath || slidePath);
@@ -754,7 +1210,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     }
   } catch (err) {
     console.warn(`[Carousel Brand Swapper] Pipeline notice: ${err.message}`);
-    return { mediaPaths: [...mediaPaths], swappedCount, slideReports };
+    return { mediaPaths: [...mediaPaths], swappedCount, recoloredCount, slideReports };
   } finally {
     if (worker) {
       try { await worker.terminate(); } catch (_) {}
@@ -764,6 +1220,8 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
   return {
     mediaPaths: updatedPaths,
     swappedCount,
+    recoloredCount,
+    themeAccent: themeAccent.hex,
     slideReports
   };
 }
@@ -773,5 +1231,9 @@ module.exports = {
   brandSwapSingleSlide,
   matchCompetitorHandleWords,
   detectDividerBarAroundBox,
-  eraseRegionCleanly
+  eraseRegionCleanly,
+  resolveThemeAccent,
+  recolorEditorialHeadlineTheme,
+  rgbToHsl,
+  hslToRgb
 };

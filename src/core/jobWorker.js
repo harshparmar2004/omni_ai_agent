@@ -487,18 +487,18 @@ class JobWorkerPool {
         });
       } else if (mediaType === 'carousel') {
         let carouselPaths = [...mediaPaths];
-        if (!isInfluencerPage && sourceUploader) {
+        if (!isInfluencerPage) {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
-            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: 'carousel_brand_swap' });
+            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
             const swapRes = await brandSwapCarouselSlides(carouselPaths, {
-              sourceUsername: sourceUploader,
+              sourceUsername: sourceUploader || '',
               page
             });
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths.length > 0) {
               carouselPaths = swapRes.mediaPaths;
               processedMediaPaths = [...carouselPaths];
-              console.log(`[Job Worker] 🎨 Carousel Brand Swapper rebranded ${swapRes.swappedCount}/${carouselPaths.length} slide(s) from @${sourceUploader} -> ${page.handle}`);
+              console.log(`[Job Worker] 🎨 Carousel Brand & Theme Engine rebranded ${swapRes.swappedCount}/${carouselPaths.length} slide(s) (${swapRes.recoloredCount || 0} theme-recolored to ${swapRes.themeAccent || 'brand'}) -> ${page.handle}`);
             }
           } catch (swapErr) {
             console.warn(`[Job Worker] Carousel brand swap notice: ${swapErr.message}`);
@@ -512,12 +512,12 @@ class JobWorkerPool {
         });
       } else {
         let singleImgPath = mediaPaths[0];
-        if (!isInfluencerPage && sourceUploader && singleImgPath) {
+        if (!isInfluencerPage && singleImgPath) {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
-            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: 'image_brand_swap' });
+            updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
             const swapRes = await brandSwapCarouselSlides([singleImgPath], {
-              sourceUsername: sourceUploader,
+              sourceUsername: sourceUploader || '',
               page
             });
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths[0]) {
