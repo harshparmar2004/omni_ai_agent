@@ -30,6 +30,24 @@ function sanitizeToken(token) {
   return String(token).trim().split(/\s+/)[0].replace(/['"]/g, '');
 }
 
+/**
+ * Clamp caption cleanly below Instagram's strict 2,200-character limit (Meta Code 36004 / 2207010),
+ * preserving the trailing hashtag line whenever possible.
+ */
+function clampInstagramCaption(rawCaption, maxLen = 2150) {
+  const text = String(rawCaption || '').trim();
+  if (text.length <= maxLen) return text;
+  const lines = text.split('\n');
+  const lastLine = lines[lines.length - 1] || '';
+  const hasTrailingHashtags = /#\w+/.test(lastLine) && lastLine.length < 280;
+  if (hasTrailingHashtags && lines.length > 1) {
+    const bodyBudget = maxLen - lastLine.length - 6;
+    const body = lines.slice(0, -1).join('\n').slice(0, Math.max(200, bodyBudget)).trimEnd();
+    return `${body}...\n\n${lastLine}`.slice(0, maxLen);
+  }
+  return `${text.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
 async function pollContainer(containerId, token, baseUrl, onProgress = null) {
   let isReady = false;
   let attempts = 0;
@@ -145,7 +163,7 @@ async function publishReel({ page, videoPath, caption, coverPath = null, onProgr
       const resumableParams = {
         media_type: 'REELS',
         upload_type: 'resumable',
-        caption: caption,
+        caption: clampInstagramCaption(caption),
         thumb_offset: 1500,
         share_to_feed: true,
         access_token: token
@@ -343,7 +361,7 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
       params: {
         media_type: 'CAROUSEL',
         children: childIds.join(','),
-        caption: caption,
+        caption: clampInstagramCaption(caption),
         is_ai_generated: false,
         access_token: token
       },
@@ -401,7 +419,7 @@ async function publishImage({ page, imagePath, caption, onProgress = null }) {
     initRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
       params: {
         image_url: publicUrl,
-        caption: caption,
+        caption: clampInstagramCaption(caption),
         is_ai_generated: false,
         access_token: token
       },
