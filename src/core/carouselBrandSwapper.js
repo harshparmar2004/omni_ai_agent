@@ -211,11 +211,12 @@ function findDominantHueInRegion(data, W, H, x0, y0, x1, y1) {
  * Remaps all pixels matching sourceHue inside [x0..x1, y0..y1] into targetAccent's hue/saturation
  * while preserving original typography shading, glossy/icy internal texture, and smooth anti-aliased edges.
  */
-function remapHueInBox(data, W, H, x0, y0, x1, y1, sourceHue, targetAccent, hueTolerance = 52) {
+function remapHueInBox(data, W, H, x0, y0, x1, y1, sourceHue, targetAccent, hueTolerance = 52, opts = {}) {
   const rx0 = Math.max(0, Math.floor(x0));
   const ry0 = Math.max(0, Math.floor(y0));
   const rx1 = Math.min(W, Math.ceil(x1));
   const ry1 = Math.min(H, Math.ceil(y1));
+  const strictTextOnly = Boolean(opts && opts.strictTextOnly);
   let recoloredPx = 0;
 
   for (let y = ry0; y < ry1; y++) {
@@ -225,10 +226,13 @@ function remapHueInBox(data, W, H, x0, y0, x1, y1, sourceHue, targetAccent, hueT
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
       const chroma = max - min;
-      if (chroma < 10) continue;
+      if (chroma < (strictTextOnly ? 34 : 10)) continue;
+
+      const luma = r * 0.299 + g * 0.587 + b * 0.114;
+      if (strictTextOnly && (max < 115 || luma < 58)) continue;
 
       const hsl = rgbToHsl(r, g, b);
-      if (hsl.s < 0.08) continue;
+      if (hsl.s < (strictTextOnly ? 0.25 : 0.08)) continue;
 
       const dist = hueDistance(hsl.h, sourceHue);
       if (dist > hueTolerance) continue;
@@ -478,10 +482,118 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
 }
 
 /**
+ * Scans a confirmed editorial headline line's horizontal strip [scanX0..scanX1, lineY0..lineY1] for
+ * isolated colored glyph clusters (e.g. short blue digits "41", "22", "30" or bright-wall words like "AMAZON")
+ * that OCR may have missed, verifying vertical text-boundedness so continuous blue shirts/walls are NEVER touched!
+ */
+function findTextBoundedHueClustersOnLine(data, W, H, lineY0, lineY1, scanX0, scanX1, targetHue, hueTol = 38) {
+  const y0 = Math.max(0, Math.floor(lineY0));
+  const y1 = Math.min(H, Math.ceil(lineY1));
+  const x0 = Math.max(0, Math.floor(scanX0));
+  const x1 = Math.min(W, Math.ceil(scanX1));
+  const lh = y1 - y0;
+  if (lh < 14 || x1 - x0 < 12) return [];
+
+  const isVividTarget = (x, y) => {
+    if (x < 0 || x >= W || y < 0 || y >= H) return false;
+    const p = (y * W + x) * 4;
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const chroma = max - min;
+    if (max < 130 || chroma < 58) return false;
+    const hsl = rgbToHsl(r, g, b);
+    return hsl.s >= 0.44 && hueDistance(hsl.h, targetHue) <= hueTol;
+  };
+
+  // Build per-column vivid-pixel count inside the text band
+  const colCounts = new Int32Array(x1 - x0);
+  for (let x = x0; x < x1; x++) {
+    let cnt = 0;
+    for (let y = y0; y < y1; y++) {
+      if (isVividTarget(x, y)) cnt++;
+    }
+    colCounts[x - x0] = cnt;
+  }
+
+  // Group horizontal runs separated by small letter gaps (<= 0.42 * lh)
+  const maxLetterGap = Math.max(8, Math.round(lh * 0.42));
+  const clusters = [];
+  let inRun = false;
+  let runStart = 0;
+  let lastActive = 0;
+
+  for (let i = 0; i < colCounts.length; i++) {
+    if (colCounts[i] >= Math.max(3, Math.round(lh * 0.12))) {
+      if (!inRun) {
+        inRun = true;
+        runStart = i;
+      }
+      lastActive = i;
+    } else if (inRun && (i - lastActive) > maxLetterGap) {
+      clusters.push({ x0: x0 + runStart, x1: x0 + lastActive + 1 });
+      inRun = false;
+    }
+  }
+  if (inRun) clusters.push({ x0: x0 + runStart, x1: x0 + lastActive + 1 });
+
+  const verified = [];
+  for (const cl of clusters) {
+    const cw = cl.x1 - cl.x0;
+    if (cw < Math.max(12, Math.round(lh * 0.35)) || cw > W * 0.65) continue;
+
+    // Count vivid pixels inside cluster vs immediately above & below cluster (vertical text-boundedness check!)
+    let insideHits = 0;
+    let minHitY = y1;
+    let maxHitY = y0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = cl.x0; x < cl.x1; x++) {
+        if (isVividTarget(x, y)) {
+          insideHits++;
+          if (y < minHitY) minHitY = y;
+          if (y > maxHitY) maxHitY = y;
+        }
+      }
+    }
+    const insideDensity = insideHits / Math.max(1, cw * lh);
+    if (insideHits < 35 || insideDensity < 0.08) continue;
+
+    // Check 10px margin strips directly above (y0-14..y0-4) and below (y1+4..y1+14):
+    // Real headline glyphs are isolated inside [y0..y1], whereas blue walls/shirts continue smoothly above/below!
+    let borderHits = 0;
+    let borderTotal = 0;
+    const aboveY0 = Math.max(0, y0 - Math.max(10, Math.round(lh * 0.38)));
+    const aboveY1 = Math.max(0, y0 - 4);
+    const belowY0 = Math.min(H, y1 + 4);
+    const belowY1 = Math.min(H, y1 + Math.max(10, Math.round(lh * 0.38)));
+    for (let x = cl.x0; x < cl.x1; x += 2) {
+      for (let y = aboveY0; y < aboveY1; y += 2) {
+        borderTotal++;
+        if (isVividTarget(x, y)) borderHits++;
+      }
+      for (let y = belowY0; y < belowY1; y += 2) {
+        borderTotal++;
+        if (isVividTarget(x, y)) borderHits++;
+      }
+    }
+    const borderDensity = borderTotal > 0 ? (borderHits / borderTotal) : 0;
+    if (borderDensity > insideDensity * 0.55 && borderDensity > 0.14) continue;
+
+    verified.push({
+      x0: cl.x0,
+      y0: Math.max(y0, minHitY - 2),
+      x1: cl.x1,
+      y1: Math.min(y1, maxHitY + 2)
+    });
+  }
+  return verified;
+}
+
+/**
  * Universally detects & recolors editorial headline highlight words (e.g. @technology blue, @pubity gold,
  * @wealth green, @raptv orange) OR smartly highlights power words in all-white headlines (e.g. @evolving.ai)
  * into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00).
- * Safe on ALL posts: never alters upper photographs, product logos, tweets, or normal photos.
+ * Safe on ALL posts: never alters upper photographs, jackets, skies, product logos, tweets, or normal photos.
  */
 async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
   const {
@@ -495,7 +607,7 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
   const data = imgObj.data;
 
   // MODE 1: Known editorial headline top boundary (either a horizontal divider bar ──── BRAND ────
-  // OR a centered brand wordmark sitting directly above the lower headline block, e.g. Outro slides!)
+  // OR a centered brand wordmark sitting directly above the lower black headline card!)
   const anchorY = (dividerInfo && dividerInfo.found)
     ? Math.round(dividerInfo.lineY + 12)
     : (typeof headlineAnchorY === 'number' && headlineAnchorY > H * 0.35 && headlineAnchorY < H * 0.88)
@@ -506,8 +618,21 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     const hy0 = Math.min(H - 30, anchorY);
     const hy1 = H;
     if (hy1 - hy0 >= 60) {
+      // Verify dark editorial headline card below the divider so Mode 1 never spills across a bright photo
+      let darkBelow = 0, sampleBelow = 0;
+      for (let y = hy0; y < hy1; y += 3) {
+        for (let x = 0; x < W; x += 4) {
+          const p = (y * W + x) * 4;
+          const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+          if (luma < 65) darkBelow++;
+          sampleBelow++;
+        }
+      }
+      const isDarkCardBelow = sampleBelow > 0 && (darkBelow / sampleBelow) >= 0.40;
+
       const dom = findDominantHueInRegion(data, W, H, 0, hy0, W, hy1);
       if (
+        isDarkCardBelow &&
         dom.found &&
         dom.satRatio >= 0.006 &&
         dom.dominance >= 0.55 &&
@@ -521,7 +646,10 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
             mode: (dividerInfo && dividerInfo.found) ? 'divider_headline_band' : 'centered_brand_headline_band',
             sourceHue: Math.round(dom.hue),
             targetHex: themeAccent.hex,
-            recoloredPx: px
+            recoloredPx: px,
+            blockY0: hy0,
+            blockY1: hy1,
+            recoloredBoxes: [{ x0: 0, y0: hy0, x1: W, y1: hy1 }]
           };
         }
       }
@@ -535,147 +663,405 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         }
       }
     }
-    return { recolored: false, mode: 'anchored_headline_band' };
+    if (dividerInfo && dividerInfo.found) {
+      return { recolored: false, mode: 'anchored_headline_band' };
+    }
   }
 
-  // MODE 2: Universal Non-Divider Editorial Slide / Single Image Post (works even with ZERO source handle!)
-  // Uses inverted bright-text binarization so Tesseract reads 100% of bold white+colored headlines cleanly.
+  // MODE 2: Universal Multi-Panel / Non-Divider Editorial Slide (works on 3-panel collages, cover cards & single photos!)
+  // Scans 3 overlapping vertical bands (upper/middle/lower), groups words into tight headline lines/blocks,
+  // and remaps STRICTLY inside each confirmed colored word's tight bounding box — ZERO bleed into jackets/skies/photos!
   if (!worker) return { recolored: false, mode: 'none' };
 
   const { createCanvas } = require('@napi-rs/canvas');
   const candidateBands = [
-    { name: 'bottom_headline', sy: Math.round(H * 0.50), sh: Math.round(H * 0.50) },
-    { name: 'top_headline', sy: 0, sh: Math.round(H * 0.36) }
+    { name: 'top_strip', sy: Math.round(H * 0.06), sh: Math.round(H * 0.18) },
+    { name: 'panel1_strip', sy: Math.round(H * 0.21), sh: Math.round(H * 0.135) },
+    { name: 'panel2_strip', sy: Math.round(H * 0.54), sh: Math.round(H * 0.175) },
+    { name: 'lower_strip', sy: Math.round(H * 0.62), sh: H - Math.round(H * 0.62) }
   ];
 
-  const minWordH = Math.max(36, Math.round(H * 0.032));
-  const maxWordH = Math.round(H * 0.16);
-  let totalRecoloredPx = 0;
-  let lastSourceHue = null;
-  let matchedWords = [];
-  let minBlockY0 = H;
-  let maxBlockY1 = 0;
+  const minWordH = Math.max(24, Math.round(H * 0.020));
+  const maxWordH = Math.round(H * 0.115);
+  const allBigWords = [];
+
+  const pushUniqueWord = (cand) => {
+    const cx = (cand.bbox.x0 + cand.bbox.x1) / 2;
+    const cy = (cand.bbox.y0 + cand.bbox.y1) / 2;
+    for (let i = 0; i < allBigWords.length; i++) {
+      const ex = allBigWords[i];
+      const ix0 = Math.max(ex.bbox.x0, cand.bbox.x0);
+      const iy0 = Math.max(ex.bbox.y0, cand.bbox.y0);
+      const ix1 = Math.min(ex.bbox.x1, cand.bbox.x1);
+      const iy1 = Math.min(ex.bbox.y1, cand.bbox.y1);
+      if (ix1 > ix0 && iy1 > iy0) {
+        const inter = (ix1 - ix0) * (iy1 - iy0);
+        const areaA = Math.max(1, (ex.bbox.x1 - ex.bbox.x0) * (ex.bbox.y1 - ex.bbox.y0));
+        const areaB = Math.max(1, (cand.bbox.x1 - cand.bbox.x0) * (cand.bbox.y1 - cand.bbox.y0));
+        if (inter / Math.min(areaA, areaB) >= 0.45) {
+          if (cand.confidence > ex.confidence) allBigWords[i] = cand;
+          return;
+        }
+      } else if (Math.abs(cx - (ex.bbox.x0 + ex.bbox.x1) / 2) < 10 && Math.abs(cy - (ex.bbox.y0 + ex.bbox.y1) / 2) < 10) {
+        if (cand.confidence > ex.confidence) allBigWords[i] = cand;
+        return;
+      }
+    }
+    allBigWords.push(cand);
+  };
 
   for (const band of candidateBands) {
     if (band.sh < 80) continue;
 
-    // Fast pre-check: skip band immediately if there aren't enough saturated pixels to hold colored headline words
+    // Fast pre-check: skip band only if there are virtually zero saturated pixels anywhere in the band
     const bandDom = findDominantHueInRegion(data, W, H, 0, band.sy, W, band.sy + band.sh);
-    if (!bandDom.found || bandDom.satRatio < 0.005) continue;
+    if (!bandDom.found || bandDom.satRatio < 0.002) continue;
 
-    // Prepare high-contrast dark-ink-on-white-paper buffer for bright headlines on dark backdrops
-    const c = createCanvas(W, band.sh);
-    const cctx = c.getContext('2d');
-    cctx.drawImage(img, 0, band.sy, W, band.sh, 0, 0, W, band.sh);
-    const binObj = cctx.getImageData(0, 0, W, band.sh);
-    const bd = binObj.data;
-    for (let i = 0; i < bd.length; i += 4) {
-      const maxCh = Math.max(bd[i], bd[i + 1], bd[i + 2]);
-      const v = maxCh >= 135 ? 0 : 255;
-      bd[i] = v; bd[i + 1] = v; bd[i + 2] = v; bd[i + 3] = 255;
+    // Pass A: High-contrast bright-text binarization (crisp white + colored text over dark gradients/strips)
+    const cA = createCanvas(W, band.sh);
+    const ctxA = cA.getContext('2d');
+    ctxA.drawImage(img, 0, band.sy, W, band.sh, 0, 0, W, band.sh);
+    const imgA = ctxA.getImageData(0, 0, W, band.sh);
+    const dA = imgA.data;
+
+    // Pass B: Selective PURE-WHITE + HIGH-SATURATION ACCENT binarization
+    // Turns pure white headlines & vivid blue/gold/neon highlight words into crisp black ink while turning
+    // 100% of human skin/faces, beige walls, computers, and suits into pure white paper (ZERO face hallucinations!)
+    const cB = createCanvas(W, band.sh);
+    const ctxB = cB.getContext('2d');
+    const imgB = ctxB.createImageData(W, band.sh);
+    const dB = imgB.data;
+
+    for (let i = 0; i < dA.length; i += 4) {
+      const r = dA[i], g = dA[i + 1], b = dA[i + 2];
+      const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
+      const chroma = maxCh - minCh;
+      const hsl = chroma >= 55 ? rgbToHsl(r, g, b) : null;
+
+      const vA = maxCh >= 160 ? 0 : 255;
+      dA[i] = vA; dA[i + 1] = vA; dA[i + 2] = vA; dA[i + 3] = 255;
+
+      const isPureWhite = maxCh >= 224 && chroma <= 30;
+      const isVividAccent = Boolean(hsl && chroma >= 72 && maxCh >= 140 && hsl.s >= 0.50);
+      const vB = (isPureWhite || isVividAccent) ? 0 : 255;
+      dB[i] = vB; dB[i + 1] = vB; dB[i + 2] = vB; dB[i + 3] = 255;
     }
-    cctx.putImageData(binObj, 0, 0);
 
-    let words = [];
-    try {
-      const res = await worker.recognize(c.toBuffer('image/png'), {}, { blocks: true });
-      words = extractWordsFromTesseract(res.data);
-    } catch (_) {
-      continue;
+    // Row-Density Photo-Blob Cleaner: erase solid bright walls / vivid blue sky (>74% ink per row)
+    // so Tesseract's page segmenter sees ONLY crisp black headline letters on clean white paper!
+    for (const bufData of [dA, dB]) {
+      for (let y = 0; y < band.sh; y++) {
+        let ink = 0;
+        const rowOff = y * W * 4;
+        for (let x = 0; x < W; x++) {
+          if (bufData[rowOff + x * 4] === 0) ink++;
+        }
+        if (ink / W > 0.74) {
+          for (let x = 0; x < W; x++) {
+            const p = rowOff + x * 4;
+            bufData[p] = 255; bufData[p + 1] = 255; bufData[p + 2] = 255;
+          }
+        }
+      }
     }
 
-    // Keep only crisp, high-confidence bold editorial headline words (rejects photo noise & tiny tweet text)
-    const bigWords = words
-      .map(w => ({
-        text: String(w.text || '').trim(),
-        clean: String(w.text || '').replace(/[^a-z0-9]/gi, ''),
-        confidence: w.confidence || 0,
-        bbox: {
+    ctxA.putImageData(imgA, 0, 0);
+    ctxB.putImageData(imgB, 0, 0);
+
+    // Add 24px pure-white vertical padding so Tesseract NEVER clips or merges letters near a strip edge!
+    const ocrPadY = 24;
+    const padCanvas = (srcCanvas) => {
+      const pc = createCanvas(W, band.sh + ocrPadY * 2);
+      const pctx = pc.getContext('2d');
+      pctx.fillStyle = '#FFFFFF';
+      pctx.fillRect(0, 0, W, band.sh + ocrPadY * 2);
+      pctx.drawImage(srcCanvas, 0, ocrPadY);
+      return pc.toBuffer('image/png');
+    };
+
+    // Run Pass B FIRST (cleanest, zero face/wall noise!), then Pass A as secondary recall
+    for (const buf of [padCanvas(cB), padCanvas(cA)]) {
+      let words = [];
+      try {
+        const res = await worker.recognize(buf, {}, { blocks: true });
+        words = extractWordsFromTesseract(res.data);
+      } catch (_) {
+        continue;
+      }
+
+      for (const w of words) {
+        const rawText = String(w.text || '').trim();
+        // Reject OCR garbage containing brackets/pipes/strange symbols (hallucinated on faces/textures)
+        if (!rawText || /[\[\]{}|\\~`^<>_=*“”‘’]/.test(rawText)) continue;
+
+        const clean = rawText.replace(/[^a-z0-9$€£₹%+.,:-]/gi, '');
+        const alphaClean = clean.replace(/[^a-z0-9]/gi, '');
+        const bbox = {
           x0: w.bbox.x0,
-          y0: band.sy + w.bbox.y0,
+          y0: Math.max(0, band.sy + w.bbox.y0 - ocrPadY),
           x1: w.bbox.x1,
-          y1: band.sy + w.bbox.y1
-        }
-      }))
-      .filter(w => {
-        const bh = w.bbox.y1 - w.bbox.y0;
-        const bw = w.bbox.x1 - w.bbox.x0;
-        const isAlphaWord = w.clean.length >= 2 && /[a-z]/i.test(w.clean);
-        const isBigDigit = /^\d{1,4}$/.test(w.clean) && bh >= minWordH;
-        return (isAlphaWord || isBigDigit) && bh >= minWordH && bh <= maxWordH && bw >= 18 && w.confidence >= 55;
-      });
+          y1: Math.min(H, band.sy + w.bbox.y1 - ocrPadY)
+        };
+        const bh = bbox.y1 - bbox.y0;
+        const bw = bbox.x1 - bbox.x0;
+        const conf = w.confidence || 0;
+        if (bh < minWordH || bh > maxWordH || bw < 14) continue;
+        // Skip top-corner watermark strip (y < 6% of height) so brand logos never mix with headline text
+        if (bbox.y1 <= H * 0.06) continue;
+        // Reject absurd aspect ratios (tall thin hair/collar artifacts)
+        if (bh > bw * 2.6 && alphaClean.length > 1) continue;
 
-    if (bigWords.length < 3) continue;
+        const isAlphaWord = alphaClean.length >= 2 && /^[a-z0-9'-]+$/i.test(rawText.replace(/[.,:!?$%]+$/g, '')) && /[a-z]/i.test(alphaClean) && conf >= 52 && bw >= 18;
+        const isNumberToken = /^[$€£₹]?\d[\d,.]*[kmb%+]?$/i.test(clean) && conf >= 34 && bw >= 14;
+        if (!isAlphaWord && !isNumberToken) continue;
 
-    // Classify each large headline word as Neutral (white/light) vs Colored Highlight
-    let neutralWords = [];
-    const coloredWords = [];
-
-    for (const w of bigWords) {
-      const { x0, y0, x1, y1 } = w.bbox;
-      let brightPx = 0, satBrightPx = 0;
-      const wordDom = findDominantHueInRegion(data, W, H, x0, y0, x1, y1);
-
-      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) {
-        for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
-          const p = (y * W + x) * 4;
-          const r = data[p], g = data[p + 1], b = data[p + 2];
-          const maxCh = Math.max(r, g, b);
-          if (maxCh < 115) continue;
-          brightPx++;
-          const chroma = maxCh - Math.min(r, g, b);
-          const hsl = rgbToHsl(r, g, b);
-          if (chroma >= 40 && hsl.s >= 0.30) satBrightPx++;
-        }
-      }
-
-      if (brightPx < 40) continue;
-      const coloredRatio = satBrightPx / brightPx;
-      if (coloredRatio < 0.12) {
-        neutralWords.push(w);
-      } else if (coloredRatio >= 0.30 && wordDom.found && wordDom.dominance >= 0.65) {
-        coloredWords.push({ ...w, hue: wordDom.hue, coloredRatio });
-      }
-    }
-
-    // Editorial two-tone signature guard: MUST have >= 2 neutral headline words AND >= 1 vivid colored highlight word
-    if (neutralWords.length < 2 || coloredWords.length < 1) continue;
-
-    // Consensus highlight hue across all colored headline words
-    const primaryHue = coloredWords[0].hue;
-    const consistentColored = coloredWords.filter(w => hueDistance(w.hue, primaryHue) <= 45);
-    if (consistentColored.length === 0) continue;
-    if (hueDistance(primaryHue, themeAccent.h) < 18) continue;
-
-    // Remap the consensus hue cleanly across the exact Y-span of the confirmed headline block
-    // (captures every single colored word, digit, and anti-aliased edge while staying strictly inside the headline block!)
-    const allHeadlineWords = [...neutralWords, ...consistentColored];
-    const blockY0 = Math.max(band.sy, Math.min(...allHeadlineWords.map(w => w.bbox.y0)) - 8);
-    const blockY1 = Math.min(H, Math.max(...allHeadlineWords.map(w => w.bbox.y1)) + 8);
-    const blockDom = findDominantHueInRegion(data, W, H, 0, blockY0, W, blockY1);
-
-    if (blockDom.found && blockDom.dominance >= 0.55) {
-      const px = remapHueInBox(data, W, H, 0, blockY0, W, blockY1, primaryHue, themeAccent, 54);
-      if (px >= 120) {
-        totalRecoloredPx += px;
-        lastSourceHue = Math.round(primaryHue);
-        matchedWords.push(...consistentColored.map(w => w.text));
-        minBlockY0 = Math.min(minBlockY0, blockY0);
-        maxBlockY1 = Math.max(maxBlockY1, blockY1);
+        pushUniqueWord({
+          text: rawText,
+          clean: alphaClean,
+          confidence: conf,
+          bbox,
+          cx: (bbox.x0 + bbox.x1) / 2,
+          cy: (bbox.y0 + bbox.y1) / 2,
+          bh,
+          bw
+        });
       }
     }
   }
 
-  if (totalRecoloredPx >= 120) {
+  // Classify every detected headline word strictly inside its own tight bounding box
+  // Includes strict dark-stroke contrast & editorial saturation guards so human skin/faces are NEVER misclassified!
+  const classifiedWords = [];
+  for (const w of allBigWords) {
+    const { x0, y0, x1, y1 } = w.bbox;
+    let brightPx = 0, satBrightPx = 0, darkContrastPx = 0, totalPx = 0;
+    const wordDom = findDominantHueInRegion(data, W, H, x0, y0, x1, y1);
+
+    for (let y = Math.max(0, y0 - 2); y < Math.min(H, y1 + 2); y++) {
+      for (let x = Math.max(0, x0 - 2); x < Math.min(W, x1 + 2); x++) {
+        const p = (y * W + x) * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        const maxCh = Math.max(r, g, b);
+        const luma = r * 0.299 + g * 0.587 + b * 0.114;
+        totalPx++;
+        if (luma < 72) darkContrastPx++;
+        if (y < y0 || y >= y1 || x < x0 || x >= x1) continue;
+        if (maxCh < 125) continue;
+        brightPx++;
+        const chroma = maxCh - Math.min(r, g, b);
+        const hsl = rgbToHsl(r, g, b);
+        // Editorial highlight words are vivid (chroma >= 55, S >= 0.44); rejects muted beige/skin tones!
+        if (chroma >= 55 && hsl.s >= 0.44) satBrightPx++;
+      }
+    }
+
+    const minBright = Math.max(18, Math.round(w.bw * w.bh * 0.08));
+    if (brightPx < minBright) continue;
+    // Real headline letters have crisp dark spacing/drop-shadow around strokes (rejects smooth bright faces/walls!)
+    const darkRatio = totalPx > 0 ? (darkContrastPx / totalPx) : 0;
+    if (darkRatio < 0.14) continue;
+
+    const coloredRatio = satBrightPx / brightPx;
+    if (coloredRatio < 0.14) {
+      classifiedWords.push({ ...w, kind: 'neutral', coloredRatio });
+    } else if (
+      coloredRatio >= 0.24 &&
+      wordDom.found &&
+      wordDom.dominance >= 0.58 &&
+      hueDistance(wordDom.hue, themeAccent.h) >= 18
+    ) {
+      // Reject warm muted skin-tone range (hue 10..42 deg) unless extraordinarily vivid (>80% saturation)
+      const isWarmSkinHue = wordDom.hue >= 10 && wordDom.hue <= 42;
+      if (isWarmSkinHue && coloredRatio < 0.55) continue;
+      classifiedWords.push({ ...w, kind: 'colored', hue: wordDom.hue, coloredRatio });
+    }
+  }
+
+  // Group classified words into horizontal lines
+  classifiedWords.sort((a, b) => a.cy - b.cy || a.bbox.x0 - b.bbox.x0);
+  const lines = [];
+  for (const w of classifiedWords) {
+    let placed = false;
+    for (const ln of lines) {
+      const tol = Math.max(ln.avgH, w.bh) * 0.65;
+      if (Math.abs(w.cy - ln.cy) <= tol) {
+        ln.words.push(w);
+        ln.y0 = Math.min(ln.y0, w.bbox.y0);
+        ln.y1 = Math.max(ln.y1, w.bbox.y1);
+        ln.x0 = Math.min(ln.x0, w.bbox.x0);
+        ln.x1 = Math.max(ln.x1, w.bbox.x1);
+        ln.avgH = ln.words.reduce((s, item) => s + item.bh, 0) / ln.words.length;
+        ln.cy = (ln.y0 + ln.y1) / 2;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      lines.push({
+        words: [w],
+        x0: w.bbox.x0,
+        y0: w.bbox.y0,
+        x1: w.bbox.x1,
+        y1: w.bbox.y1,
+        avgH: w.bh,
+        cy: w.cy
+      });
+    }
+  }
+  for (const ln of lines) ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+
+  // Cluster adjacent lines into tight headline BLOCKS (vertical gap <= 1.25 * avgH keeps multi-line headlines together,
+  // while keeping Panel 1 / Panel 2 / Panel 3 on 3-panel collages — separated by ~5x avgH — 100% separate!)
+  lines.sort((a, b) => a.y0 - b.y0);
+  const blocks = [];
+  for (const ln of lines) {
+    const prev = blocks[blocks.length - 1];
+    if (prev && (ln.y0 - prev.y1) <= Math.max(prev.avgH, ln.avgH) * 1.25) {
+      prev.lines.push(ln);
+      prev.words.push(...ln.words);
+      prev.y1 = Math.max(prev.y1, ln.y1);
+      prev.x0 = Math.min(prev.x0, ln.x0);
+      prev.x1 = Math.max(prev.x1, ln.x1);
+      prev.avgH = prev.words.reduce((s, item) => s + item.bh, 0) / prev.words.length;
+    } else {
+      blocks.push({
+        lines: [ln],
+        words: [...ln.words],
+        x0: ln.x0,
+        y0: ln.y0,
+        x1: ln.x1,
+        y1: ln.y1,
+        avgH: ln.avgH
+      });
+    }
+  }
+
+  // Establish slide-wide consensus highlight hue across all qualifying two-tone editorial blocks
+  const allColoredCandidates = [];
+  for (const blk of blocks) {
+    const neutrals = blk.words.filter(w => w.kind === 'neutral');
+    const coloreds = blk.words.filter(w => w.kind === 'colored');
+    if (blk.words.length >= 2 && neutrals.length >= 1 && coloreds.length >= 1) {
+      allColoredCandidates.push(...coloreds);
+    }
+  }
+
+  let slidePrimaryHue = null;
+  if (allColoredCandidates.length > 0) {
+    let sinS = 0, cosS = 0;
+    for (const cw of allColoredCandidates) {
+      const rad = (cw.hue * Math.PI) / 180;
+      sinS += Math.sin(rad);
+      cosS += Math.cos(rad);
+    }
+    slidePrimaryHue = ((Math.atan2(sinS, cosS) * 180) / Math.PI + 360) % 360;
+  }
+
+  let totalRecoloredPx = 0;
+  let lastSourceHue = slidePrimaryHue !== null ? Math.round(slidePrimaryHue) : null;
+  const matchedWords = [];
+  const recoloredBoxes = [];
+  let minBlockY0 = H;
+  let maxBlockY1 = 0;
+
+  const remapTightWordBox = (bbox, hueToMap, label) => {
+    const padX = 5;
+    const padY = 5;
+    const rx0 = Math.max(0, Math.floor(bbox.x0 - padX));
+    const ry0 = Math.max(0, Math.floor(bbox.y0 - padY));
+    const rx1 = Math.min(W, Math.ceil(bbox.x1 + padX));
+    const ry1 = Math.min(H, Math.ceil(bbox.y1 + padY));
+    const px = remapHueInBox(data, W, H, rx0, ry0, rx1, ry1, hueToMap, themeAccent, 50, { strictTextOnly: true });
+    if (px >= 18) {
+      totalRecoloredPx += px;
+      lastSourceHue = Math.round(hueToMap);
+      if (label) matchedWords.push(label);
+      recoloredBoxes.push({ x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
+      minBlockY0 = Math.min(minBlockY0, ry0);
+      maxBlockY1 = Math.max(maxBlockY1, ry1);
+    }
+  };
+
+  for (const blk of blocks) {
+    const neutrals = blk.words.filter(w => w.kind === 'neutral');
+    const coloreds = blk.words.filter(w => w.kind === 'colored');
+    if (blk.words.length < 2 || neutrals.length < 1) continue;
+
+    // 1. Remap every confirmed Colored Highlight word STRICTLY inside its own tight bbox (ZERO photo bleed!)
+    let blkPrimaryHue = coloreds.length > 0
+      ? (slidePrimaryHue !== null && hueDistance(coloreds[0].hue, slidePrimaryHue) <= 45 ? slidePrimaryHue : coloreds[0].hue)
+      : slidePrimaryHue;
+
+    // If OCR read >= 2 crisp neutral white words on this headline line (e.g. "BILLIONAIRE AT" or "STARTED ... AT 25")
+    // but missed the adjacent colored word ("41", "22", "GOOGLE", "BILLIONAIRE"), discover its vivid hue right on the line!
+    if (blkPrimaryHue === null && neutrals.length >= 2) {
+      const scanX0 = Math.max(0, Math.round(blk.x0 - blk.avgH * 6.5));
+      const scanX1 = Math.min(W, Math.round(blk.x1 + blk.avgH * 6.5));
+      const lineDom = findDominantHueInRegion(data, W, H, scanX0, Math.max(0, blk.y0 - 2), scanX1, Math.min(H, blk.y1 + 2));
+      if (
+        lineDom.found &&
+        lineDom.dominance >= 0.55 &&
+        lineDom.satRatio >= 0.012 &&
+        hueDistance(lineDom.hue, themeAccent.h) >= 18 &&
+        !(lineDom.hue >= 10 && lineDom.hue <= 42)
+      ) {
+        blkPrimaryHue = lineDom.hue;
+      }
+    }
+
+    if (blkPrimaryHue === null || hueDistance(blkPrimaryHue, themeAccent.h) < 18) continue;
+
+    const alreadyCovered = [];
+    for (const cw of coloreds) {
+      // Reject thin edge/border slivers that don't match the line's headline typography height
+      if (cw.bh < blk.avgH * 0.58) continue;
+      if (hueDistance(cw.hue, blkPrimaryHue) <= 45) {
+        remapTightWordBox(cw.bbox, blkPrimaryHue, cw.text);
+        alreadyCovered.push(cw.bbox);
+      }
+    }
+
+    // 2. Baseline Tail & Gap Glyph Scanner: catches short colored digits ("41", "22", "30") or bright-wall words
+    //    ("AMAZON", "GOOGLE", "INVESTING", "BILLIONAIRE") sitting right on the same confirmed headline line if OCR missed them!
+    for (const ln of blk.lines) {
+      const lnNeutrals = ln.words.filter(w => w.kind === 'neutral');
+      if (lnNeutrals.length < 1) continue;
+      if (ln.words.length < 2 && lnNeutrals.length < 2) continue;
+
+      const scanX0 = Math.max(0, Math.round(ln.x0 - ln.avgH * 6.5));
+      const scanX1 = Math.min(W, Math.round(ln.x1 + ln.avgH * 6.5));
+      const lineClusters = findTextBoundedHueClustersOnLine(
+        data, W, H, ln.y0 - 3, ln.y1 + 3, scanX0, scanX1, blkPrimaryHue, 38
+      );
+      for (const cl of lineClusters) {
+        // Skip if already covered by an OCR colored word box
+        const dup = alreadyCovered.some(b => {
+          const ix0 = Math.max(b.x0, cl.x0);
+          const ix1 = Math.min(b.x1, cl.x1);
+          const iy0 = Math.max(b.y0, cl.y0);
+          const iy1 = Math.min(b.y1, cl.y1);
+          return (ix1 > ix0 && iy1 > iy0) && ((ix1 - ix0) >= (cl.x1 - cl.x0) * 0.5);
+        });
+        if (!dup) {
+          remapTightWordBox(cl, blkPrimaryHue, '[GLYPH]');
+          alreadyCovered.push(cl);
+        }
+      }
+    }
+  }
+
+  if (totalRecoloredPx >= 100) {
     ctx.putImageData(imgObj, 0, 0);
     return {
       recolored: true,
-      mode: 'ocr_headline_block',
+      mode: 'ocr_headline_tight_words',
       sourceHue: lastSourceHue,
       targetHex: themeAccent.hex,
       recoloredPx: totalRecoloredPx,
       blockY0: minBlockY0 < H ? minBlockY0 : Math.round(H * 0.62),
       blockY1: maxBlockY1 > 0 ? maxBlockY1 : H,
+      recoloredBoxes,
       words: matchedWords
     };
   }
@@ -1205,6 +1591,21 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
         }
         ctx3.putImageData(id3, 0, 0);
         variants.push(c3.toBuffer('image/png'));
+
+        // Pass 3: Mid-white anti-red/colored isolation (catches white watermarks over bright red/blue/yellow photos!)
+        const c4 = createCanvas(outW, outH);
+        const ctx4 = c4.getContext('2d');
+        ctx4.drawImage(c, 0, 0);
+        const id4 = ctx4.getImageData(0, 0, outW, outH);
+        const d4 = id4.data;
+        for (let i = 0; i < d4.length; i += 4) {
+          const luma = d4[i] * 0.299 + d4[i + 1] * 0.587 + d4[i + 2] * 0.114;
+          const sat = Math.max(d4[i], d4[i + 1], d4[i + 2]) - Math.min(d4[i], d4[i + 1], d4[i + 2]);
+          const v = (luma > 182 && sat < 42) ? 0 : 255;
+          d4[i] = v; d4[i + 1] = v; d4[i + 2] = v; d4[i + 3] = 255;
+        }
+        ctx4.putImageData(id4, 0, 0);
+        variants.push(c4.toBuffer('image/png'));
       }
     }
 
@@ -1619,6 +2020,169 @@ function buildSeamlessCornerErasePatch(srcData, W, H, bounds, uiScale = 1.0) {
 }
 
 /**
+ * Extends corner erasure bounds toward the nearest horizontal edge so partially truncated OCR matches
+ * (e.g. "TECHNOLOG" missing its trailing "Y" against bright/red pixels) NEVER leave behind stray letter tails!
+ */
+function extendCornerTailBounds(bounds, origBox, W, H, uiScale = 1.0) {
+  const centerX = (origBox.x0 + origBox.x1) / 2;
+  const isRight = centerX >= W * 0.50;
+  let { x0, y0, x1, y1 } = bounds;
+
+  if (isRight && origBox.x1 >= W * 0.76) {
+    x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(38 * uiScale), Math.round(W * 0.992)));
+    x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(16 * uiScale)));
+  } else if (!isRight && origBox.x0 <= W * 0.24) {
+    x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(30 * uiScale), Math.round(W * 0.008)));
+    x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(32 * uiScale)));
+  }
+
+  y0 = Math.max(0, Math.min(y0, origBox.y0 - Math.round(8 * uiScale)));
+  y1 = Math.min(H - 1, Math.max(y1, origBox.y1 + Math.round(8 * uiScale)));
+  return { ...bounds, x0, y0, x1, y1 };
+}
+
+/**
+ * Draws the studio-grade destination corner brand lockup:
+ * - Always displays Brand Name (e.g. "CULT INFORMATION") on Line 1 + Instagram Handle (e.g. "@cult_information")
+ *   in the page's signature theme accent color (#CCFF00) directly underneath whenever handleLabel is available!
+ * - On dark backgrounds: clean borderless lockup with crisp dark drop shadow.
+ * - On bright/noisy photo corners (e.g. white walls or bright red photos): sleek translucent dark glass pill
+ *   so BOTH white brand name AND Electric Lime handle pop with 100% readability.
+ */
+function drawCornerBrandLockup(ctx, W, H, opts) {
+  const {
+    rawBrandLabel,
+    handleLabel,
+    themeAccent,
+    box,
+    expanded,
+    meanLuma,
+    isSolidBg,
+    isProfileHeader,
+    uiScale = 1.0
+  } = opts;
+
+  const centerX = (box.x0 + box.x1) / 2;
+  const isRight = centerX >= W * 0.50;
+  const isTop = box.y1 <= H * 0.20;
+  const showHandle = Boolean(handleLabel);
+
+  const titleSize = Math.round((isProfileHeader ? 24 : 21) * uiScale);
+  const handleSize = Math.round((isProfileHeader ? 17 : 15.5) * uiScale);
+  const tracking = Math.max(1.2 * uiScale, Math.round(titleSize * 0.07));
+  const lineGap = Math.round((isProfileHeader ? 24 : 21) * uiScale);
+
+  ctx.save();
+  ctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+  const titleChars = Array.from(rawBrandLabel);
+  const titleW = titleChars.reduce((s, ch) => s + ctx.measureText(ch).width, 0) + Math.max(0, titleChars.length - 1) * tracking;
+
+  let handleW = 0;
+  if (showHandle) {
+    ctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
+    handleW = ctx.measureText(handleLabel).width;
+  }
+
+  const contentW = Math.max(titleW, handleW);
+  const contentH = showHandle ? (titleSize + handleSize + Math.round(6 * uiScale)) : titleSize;
+
+  // Bright or noisy photo corners get a subtle dark-glass badge pill so white + #CCFF00 always pop cleanly
+  const needsDarkGlassPill = meanLuma >= 118;
+  const pillPadX = Math.round(12 * uiScale);
+  const pillPadY = Math.round(7 * uiScale);
+  const edgeMargin = Math.round(18 * uiScale);
+
+  const anchorX = isRight
+    ? Math.min(W - edgeMargin - (needsDarkGlassPill ? pillPadX : 0), Math.max(box.x1, Math.round(W * 0.972)))
+    : Math.max(edgeMargin + (needsDarkGlassPill ? pillPadX : 0), box.x0);
+
+  // Anchor vertically near the erased watermark without clipping top or bottom frame edges
+  let blockCenterY = Math.round((expanded.y0 + expanded.y1) / 2);
+  const halfBlockH = Math.round(contentH / 2) + (needsDarkGlassPill ? pillPadY : 0);
+  const minCenterY = Math.round(14 * uiScale) + halfBlockH;
+  const maxCenterY = H - Math.round(14 * uiScale) - halfBlockH;
+  if (isTop) {
+    blockCenterY = Math.max(minCenterY, Math.min(blockCenterY + Math.round(4 * uiScale), Math.round(H * 0.075)));
+  } else {
+    blockCenterY = Math.min(maxCenterY, Math.max(blockCenterY, Math.round(H * 0.92)));
+  }
+
+  if (needsDarkGlassPill) {
+    const pillW = Math.round(contentW + pillPadX * 2);
+    const pillH = Math.round(contentH + pillPadY * 2);
+    const pillX = isRight ? Math.round(anchorX - contentW - pillPadX) : Math.round(anchorX - pillPadX);
+    const pillY = Math.round(blockCenterY - pillH / 2);
+    const radius = Math.round(10 * uiScale);
+
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(pillX, pillY, pillW, pillH, radius);
+    } else {
+      ctx.rect(pillX, pillY, pillW, pillH);
+    }
+    ctx.fillStyle = 'rgba(10, 12, 16, 0.80)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 1.2 * uiScale);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = isRight ? 'right' : 'left';
+  if (!needsDarkGlassPill && !isSolidBg) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
+    ctx.shadowBlur = Math.round(7 * uiScale);
+    ctx.shadowOffsetY = Math.round(1.5 * uiScale);
+  }
+
+  const titleY = showHandle ? Math.round(blockCenterY - lineGap * 0.44) : blockCenterY;
+  const handleY = Math.round(blockCenterY + lineGap * 0.56);
+
+  // Line 1: Destination Brand Name in crisp pure white
+  ctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
+  ctx.fillStyle = '#FFFFFF';
+  drawTrackedText(ctx, rawBrandLabel, anchorX, titleY, tracking, isRight ? 'right' : 'left');
+
+  // Line 2: Destination Instagram Handle in signature theme accent (#CCFF00) directly underneath!
+  if (showHandle) {
+    ctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = themeAccent.hex;
+    ctx.fillText(handleLabel, anchorX, handleY);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Checks whether a normalized corner hint ROI from sibling slides in the same carousel actually contains
+ * foreground watermark strokes on a slide where OCR missed the watermark (e.g. bright sky/wall behind white text).
+ */
+function hasCornerWatermarkActivity(imgData, W, H, normHint) {
+  if (!normHint) return false;
+  const x0 = Math.max(0, Math.floor(normHint.nx0 * W));
+  const y0 = Math.max(0, Math.floor(normHint.ny0 * H));
+  const x1 = Math.min(W - 1, Math.ceil(normHint.nx1 * W));
+  const y1 = Math.min(H - 1, Math.ceil(normHint.ny1 * H));
+  if (x1 - x0 < 20 || y1 - y0 < 8) return false;
+
+  const halo = sampleHaloStats(imgData, W, H, x0, y0, x1, y1);
+  let contrastPx = 0;
+  let totalPx = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const p = (y * W + x) * 4;
+      const luma = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+      if (Math.abs(luma - halo.luma) >= 34 || luma >= 225) contrastPx++;
+      totalPx++;
+    }
+  }
+  const ratio = totalPx > 0 ? contrastPx / totalPx : 0;
+  return ratio >= 0.04 && ratio <= 0.72;
+}
+
+/**
  * Performs complete competitor-brand erasure and native destination-brand replacement on a single carousel/photo slide.
  */
 async function brandSwapSingleSlide(imagePath, options = {}) {
@@ -1627,7 +2191,8 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     page = {},
     worker = null,
     outputDir = null,
-    extraCompetitorTerms = []
+    extraCompetitorTerms = [],
+    siblingCornerHint = null
   } = options;
 
   const publicDir = path.join(__dirname, '..', '..', 'public');
@@ -1686,6 +2251,23 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       if (geomLockup) detections.push(geomLockup);
     }
 
+    // Sibling Carousel Corner Memory fallback: if OCR missed a corner watermark on 1 noisy slide while
+    // sibling slides in the exact same carousel consistently have a corner watermark there, verify activity & swap!
+    const hasDetectedCorner = detections.some(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.85);
+    if (!hasDetectedCorner && siblingCornerHint && hasCornerWatermarkActivity(fullImgData, W, H, siblingCornerHint)) {
+      detections.push({
+        zone: siblingCornerHint.zone || 'sibling_corner_hint',
+        text: '[SIBLING_CORNER_BRAND]',
+        score: 0.88,
+        bbox: {
+          x0: Math.round(siblingCornerHint.nx0 * W),
+          y0: Math.round(siblingCornerHint.ny0 * H),
+          x1: Math.round(siblingCornerHint.nx1 * W),
+          y1: Math.round(siblingCornerHint.ny1 * H)
+        }
+      });
+    }
+
     // Merge stacked/adjacent corner detections (e.g. "Evolving" + "@evolving.ai") into ONE clean profile-header cluster
     const mergedDetections = mergeCornerHeaderDetections(detections, W, H);
     const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
@@ -1702,22 +2284,21 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       const uiScale = Math.max(0.75, W / 1080);
 
       // Fast path for Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right):
-      // - On 2-line profile headers (e.g. "[avatar] Evolving AI / @evolving.ai") OR uniform solid top/bottom bars:
-      //   expand outward pixel-accurately to swallow circular avatars + "AI" + blue checkmarks with zero-seam feathering.
-      // - On single-line wordmarks over detailed photographs (e.g. Slide 4 Netflix / Slide 9 Durov):
-      //   stay strictly tight to the wordmark bbox so adjacent photo elements (logos, hair, faces) are 100% untouched!
+      // - Erases competitor wordmark + trailing edge letters ("Y") + circular avatars seamlessly
+      // - ALWAYS stamps Brand Name + Instagram Handle (@cult_information) underneath in signature theme accent!
       if (det.isCornerCluster) {
         const haloCheck = sampleHaloStats(fullImgData, W, H, box.x0, box.y0, box.x1, box.y1);
         const shouldExpandForAvatar = Boolean(det.isProfileHeader || haloCheck.isSolid);
-        const expanded = shouldExpandForAvatar
+        const baseBounds = shouldExpandForAvatar
           ? expandCornerHeaderBounds(fullImgData, W, H, box, uiScale)
           : {
-              x0: Math.max(0, box.x0 - Math.round(10 * uiScale)),
-              y0: Math.max(0, box.y0 - Math.round(7 * uiScale)),
-              x1: Math.min(W - 1, box.x1 + Math.round(10 * uiScale)),
-              y1: Math.min(H - 1, box.y1 + Math.round(7 * uiScale)),
+              x0: Math.max(0, box.x0 - Math.round(14 * uiScale)),
+              y0: Math.max(0, box.y0 - Math.round(8 * uiScale)),
+              x1: Math.min(W - 1, box.x1 + Math.round(14 * uiScale)),
+              y1: Math.min(H - 1, box.y1 + Math.round(8 * uiScale)),
               expandedByAvatar: false
             };
+        const expanded = extendCornerTailBounds(baseBounds, box, W, H, uiScale);
 
         let meanLuma = haloCheck.luma;
         if (shouldExpandForAvatar) {
@@ -1729,42 +2310,17 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
           meanLuma = tightBg.luma;
         }
 
-        const isDarkBg = meanLuma < 175;
-        const isRight = centerX >= W * 0.50;
-        const useTwoLineHeader = Boolean(det.isProfileHeader && handleLabel);
-
-        ctx.save();
-        ctx.textAlign = isRight ? 'right' : 'left';
-        ctx.textBaseline = 'middle';
-        const anchorX = isRight
-          ? Math.min(W - Math.round(18 * uiScale), Math.max(box.x1, Math.round(W * 0.97)))
-          : Math.max(Math.round(18 * uiScale), box.x0);
-        const midY = Math.round((expanded.y0 + expanded.y1) / 2);
-
-        if (!haloCheck.isSolid) {
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-          ctx.shadowBlur = Math.round(6 * uiScale);
-          ctx.shadowOffsetY = Math.round(1 * uiScale);
-        }
-
-        if (useTwoLineHeader) {
-          const titleSize = Math.round(25 * uiScale);
-          const handleSize = Math.round(18 * uiScale);
-          ctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          ctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-          ctx.fillText(rawBrandLabel, anchorX, midY - Math.round(11 * uiScale));
-
-          ctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          ctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
-          ctx.fillText(handleLabel, anchorX, midY + Math.round(15 * uiScale));
-        } else {
-          const fontSize = Math.max(Math.round(18 * uiScale), Math.min(Math.round(24 * uiScale), Math.round(boxH * 1.15)));
-          const tracking = Math.max(1.6 * uiScale, Math.round(fontSize * 0.10));
-          ctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          ctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-          drawTrackedText(ctx, rawBrandLabel, anchorX, centerY, tracking, isRight ? 'right' : 'left');
-        }
-        ctx.restore();
+        drawCornerBrandLockup(ctx, W, H, {
+          rawBrandLabel,
+          handleLabel,
+          themeAccent,
+          box,
+          expanded,
+          meanLuma,
+          isSolidBg: haloCheck.isSolid,
+          isProfileHeader: Boolean(det.isProfileHeader),
+          uiScale
+        });
         continue;
       }
 
@@ -1899,6 +2455,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     return {
       swapped: true,
       outputPath: outPath,
+      dimensions: { width: W, height: H },
       themeAccent: themeAccent.hex,
       themeRecolor,
       detections: detections.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), hasDivider: Boolean(d.hasDivider), bbox: d.bbox }))
@@ -2119,7 +2676,8 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     outputDir = null,
     brandText = null,
     isCoverSlide = false,
-    extraCompetitorTerms = []
+    extraCompetitorTerms = [],
+    siblingCornerHint = null
   } = options;
   const publicDir = path.join(__dirname, '..', '..', 'public');
   const absPath = (path.isAbsolute(videoPath) && fs.existsSync(videoPath))
@@ -2186,6 +2744,21 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     }
 
     const cornerDets = detections.filter(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.86);
+    if (cornerDets.length === 0 && siblingCornerHint && hasCornerWatermarkActivity(srcData, W, H, siblingCornerHint)) {
+      const hintDet = {
+        zone: siblingCornerHint.zone || 'sibling_corner_hint',
+        text: '[SIBLING_CORNER_BRAND]',
+        score: 0.88,
+        bbox: {
+          x0: Math.round(siblingCornerHint.nx0 * W),
+          y0: Math.round(siblingCornerHint.ny0 * H),
+          x1: Math.round(siblingCornerHint.nx1 * W),
+          y1: Math.round(siblingCornerHint.ny1 * H)
+        }
+      };
+      cornerDets.push(hintDet);
+      detections.push(hintDet);
+    }
     const midDets = detections.filter(d => d.bbox.y1 > H * 0.16 && d.bbox.y0 < H * 0.86);
 
     // Check if any mid-slide detection sits on an editorial cover divider bar
@@ -2302,8 +2875,8 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
       madeVisualChange = true;
     } else if (options.recolorHeadlineAccent !== false) {
       // ALL video slides (Cover AND Inner Slides 2..N!):
-      // Automatically detect static bottom editorial headlines (e.g. @technology blue highlights or @evolving.ai all-white headlines
-      // sitting below a framed moving video card!) and theme-recolor strictly that static headline block into our theme color (#CCFF00)!
+      // Automatically detect static editorial headlines (e.g. @technology blue highlights or @evolving.ai all-white headlines)
+      // and theme-recolor strictly the temporally static word boxes/blocks into our theme color (#CCFF00)!
       const workCanvas = createCanvas(W, H);
       const wctx = workCanvas.getContext('2d');
       wctx.drawImage(img, 0, 0, W, H);
@@ -2313,76 +2886,76 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         themeAccent
       });
       if (candidateRecolor.recolored) {
-        const blockTop = Math.max(Math.round(H * 0.50), (candidateRecolor.blockY0 || Math.round(H * 0.64)) - Math.round(8 * uiScale));
-        // Only overlay if the detected headline block is temporally static (never freezes moving full-screen video!)
-        if (isRegionTemporallyStatic(srcData, frame2Data, W, H, blockTop, H)) {
-          themeRecolor = candidateRecolor;
-          const stripH = H - blockTop;
-          const stripImg = wctx.getImageData(0, blockTop, W, stripH);
-          const sd = stripImg.data;
-          const featherPx = Math.min(12, Math.round(10 * uiScale));
-          for (let y = 0; y < featherPx && y < stripH; y++) {
-            const a = Math.round(((y + 1) / (featherPx + 1)) * 255);
-            for (let x = 0; x < W; x++) sd[(y * W + x) * 4 + 3] = a;
+        const boxes = Array.isArray(candidateRecolor.recoloredBoxes) && candidateRecolor.recoloredBoxes.length > 0
+          ? candidateRecolor.recoloredBoxes
+          : null;
+        if (boxes && candidateRecolor.mode === 'ocr_headline_tight_words') {
+          let anyStaticBox = false;
+          for (const rb of boxes) {
+            if (isRegionTemporallyStatic(srcData, frame2Data, W, H, rb.y0, rb.y1)) {
+              const bw = Math.max(1, rb.x1 - rb.x0);
+              const bh = Math.max(1, rb.y1 - rb.y0);
+              const boxImg = wctx.getImageData(rb.x0, rb.y0, bw, bh);
+              pctx.putImageData(boxImg, rb.x0, rb.y0);
+              anyStaticBox = true;
+            }
           }
-          pctx.putImageData(stripImg, 0, blockTop);
-          madeVisualChange = true;
+          if (anyStaticBox) {
+            themeRecolor = candidateRecolor;
+            madeVisualChange = true;
+          }
+        } else {
+          const blockTop = Math.max(Math.round(H * 0.50), (candidateRecolor.blockY0 || Math.round(H * 0.64)) - Math.round(8 * uiScale));
+          // Only overlay if the detected headline block is temporally static (never freezes moving full-screen video!)
+          if (isRegionTemporallyStatic(srcData, frame2Data, W, H, blockTop, H)) {
+            themeRecolor = candidateRecolor;
+            const stripH = H - blockTop;
+            const stripImg = wctx.getImageData(0, blockTop, W, stripH);
+            const sd = stripImg.data;
+            const featherPx = Math.min(12, Math.round(10 * uiScale));
+            for (let y = 0; y < featherPx && y < stripH; y++) {
+              const a = Math.round(((y + 1) / (featherPx + 1)) * 255);
+              for (let x = 0; x < W; x++) sd[(y * W + x) * 4 + 3] = a;
+            }
+            pctx.putImageData(stripImg, 0, blockTop);
+            madeVisualChange = true;
+          }
         }
       }
     }
 
     // 2. Handle Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right)
-    // Uses pixel-accurate outward expansion (swallows circular avatar + "AI" + blue checkmark)
-    // AND zero-seam gradient-feathered patch so ZERO rectangular edit box appears over diagonal dark backgrounds!
+    // Uses pixel-accurate outward expansion + edge tail erasure + zero-seam gradient-feathered patch
+    // AND ALWAYS stamps Destination Brand Name + Instagram Handle (@cult_information) underneath!
     if (cornerDets.length > 0) {
       const mergedCorners = mergeCornerHeaderDetections(cornerDets, W, H);
       for (const mc of mergedCorners) {
         const haloCheck = sampleHaloStats(srcData, W, H, mc.bbox.x0, mc.bbox.y0, mc.bbox.x1, mc.bbox.y1);
         const shouldExpand = Boolean(mc.isProfileHeader || haloCheck.isSolid);
-        const expanded = shouldExpand
+        const baseBounds = shouldExpand
           ? expandCornerHeaderBounds(srcData, W, H, mc.bbox, uiScale)
           : {
-              x0: Math.max(0, mc.bbox.x0 - Math.round(10 * uiScale)),
-              y0: Math.max(0, mc.bbox.y0 - Math.round(7 * uiScale)),
-              x1: Math.min(W - 1, mc.bbox.x1 + Math.round(10 * uiScale)),
-              y1: Math.min(H - 1, mc.bbox.y1 + Math.round(7 * uiScale)),
+              x0: Math.max(0, mc.bbox.x0 - Math.round(14 * uiScale)),
+              y0: Math.max(0, mc.bbox.y0 - Math.round(8 * uiScale)),
+              x1: Math.min(W - 1, mc.bbox.x1 + Math.round(14 * uiScale)),
+              y1: Math.min(H - 1, mc.bbox.y1 + Math.round(8 * uiScale)),
               expandedByAvatar: false
             };
+        const expanded = extendCornerTailBounds(baseBounds, mc.bbox, W, H, uiScale);
         const erased = buildSeamlessCornerErasePatch(srcData, W, H, expanded, uiScale);
         pctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
 
-        const isDarkBg = erased.meanLuma < 145;
-        const centerX = (mc.bbox.x0 + mc.bbox.x1) / 2;
-        const isRight = centerX >= W * 0.50;
-        const isTwoLine = Boolean(mc.isProfileHeader && handleLabel);
-
-        const anchorX = isRight
-          ? Math.min(W - Math.round(20 * uiScale), expanded.x1 - Math.round(6 * uiScale))
-          : Math.max(Math.round(20 * uiScale), expanded.x0 + Math.round(6 * uiScale));
-        const midY = Math.round((expanded.y0 + expanded.y1) / 2);
-
-        pctx.save();
-        pctx.textAlign = isRight ? 'right' : 'left';
-        pctx.textBaseline = 'middle';
-
-        if (isTwoLine) {
-          const titleSize = Math.round(24 * uiScale);
-          const handleSize = Math.round(17 * uiScale);
-          pctx.font = `900 ${titleSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-          pctx.fillText(rawBrandLabel, anchorX, midY - Math.round(10 * uiScale));
-
-          pctx.font = `700 ${handleSize}px "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          pctx.fillStyle = isDarkBg ? themeAccent.hex : '#333333';
-          pctx.fillText(handleLabel, anchorX, midY + Math.round(14 * uiScale));
-        } else {
-          const fontSize = Math.round(21 * uiScale);
-          const tracking = Math.max(1.5 * uiScale, Math.round(fontSize * 0.10));
-          pctx.font = `900 ${fontSize}px "RobotoBlack", "RobotoBold", "Segoe UI", Arial, sans-serif`;
-          pctx.fillStyle = isDarkBg ? '#FFFFFF' : '#111111';
-          drawTrackedText(pctx, rawBrandLabel, anchorX, Math.round((mc.bbox.y0 + mc.bbox.y1) / 2), tracking, isRight ? 'right' : 'left');
-        }
-        pctx.restore();
+        drawCornerBrandLockup(pctx, W, H, {
+          rawBrandLabel,
+          handleLabel,
+          themeAccent,
+          box: mc.bbox,
+          expanded,
+          meanLuma: erased.meanLuma,
+          isSolidBg: haloCheck.isSolid,
+          isProfileHeader: Boolean(mc.isProfileHeader),
+          uiScale
+        });
       }
 
       appliedDets.push(...cornerDets);
@@ -2414,6 +2987,7 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         swapped: true,
         isVideo: true,
         outputPath: outPath,
+        dimensions: { width: W, height: H },
         themeAccent: themeAccent.hex,
         themeRecolor,
         detections: appliedDets.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), hasDivider: Boolean(d.hasDivider), bbox: d.bbox }))
@@ -2500,9 +3074,58 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
 
     console.log(`[Carousel Brand Swapper] 🔍 Scanning ${activePaths.length} slide(s)${sourceUsername ? ` from @${sourceUsername}` : ''} -> Rebranding for ${page.name || page.handle || 'Destination Page'} (Theme Accent: ${themeAccent.hex})...`);
 
+    const observedCorners = [];
+    const buildConsensusCornerHint = () => {
+      if (observedCorners.length < 2) return null;
+      const byCorner = new Map();
+      for (const c of observedCorners) {
+        if (!byCorner.has(c.key)) byCorner.set(c.key, []);
+        byCorner.get(c.key).push(c);
+      }
+      let bestList = null;
+      for (const list of byCorner.values()) {
+        if (!bestList || list.length > bestList.length) bestList = list;
+      }
+      if (!bestList || bestList.length < 2) return null;
+      const med = (arr) => {
+        const s = [...arr].sort((a, b) => a - b);
+        return s[Math.floor(s.length / 2)];
+      };
+      return {
+        zone: bestList[0].zone,
+        nx0: med(bestList.map(c => c.nx0)),
+        ny0: med(bestList.map(c => c.ny0)),
+        nx1: med(bestList.map(c => c.nx1)),
+        ny1: med(bestList.map(c => c.ny1))
+      };
+    };
+
+    const recordCornerObservations = (res) => {
+      const W = res?.dimensions?.width;
+      const H = res?.dimensions?.height;
+      if (!W || !H || !Array.isArray(res.detections)) return;
+      for (const d of res.detections) {
+        if (!d.bbox || d.hasDivider || d.matchedText === '[SIBLING_CORNER_BRAND]') continue;
+        const isTop = d.bbox.y1 <= H * 0.16;
+        const isBot = d.bbox.y0 >= H * 0.85;
+        if (!isTop && !isBot) continue;
+        const cx = (d.bbox.x0 + d.bbox.x1) / 2;
+        const key = `${isTop ? 'top' : 'bottom'}_${cx >= W * 0.5 ? 'right' : 'left'}`;
+        observedCorners.push({
+          key,
+          zone: d.zone,
+          nx0: d.bbox.x0 / W,
+          ny0: d.bbox.y0 / H,
+          nx1: d.bbox.x1 / W,
+          ny1: d.bbox.y1 / H
+        });
+      }
+    };
+
     for (let i = 0; i < activePaths.length; i++) {
       const slidePath = activePaths[i];
       const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
+      const siblingCornerHint = buildConsensusCornerHint();
 
       const res = isVidSlide
         ? await brandSwapVideoSlide(slidePath, {
@@ -2514,7 +3137,8 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             isCoverSlide: i === 0,
             accentHex: options.accentHex || null,
             recolorHeadlineAccent: options.recolorHeadlineAccent,
-            extraCompetitorTerms: options.extraCompetitorTerms || []
+            extraCompetitorTerms: options.extraCompetitorTerms || [],
+            siblingCornerHint
           })
         : await brandSwapSingleSlide(slidePath, {
             sourceUsername,
@@ -2524,8 +3148,11 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             brandText,
             accentHex: options.accentHex || null,
             recolorHeadlineAccent: options.recolorHeadlineAccent,
-            extraCompetitorTerms: options.extraCompetitorTerms || []
+            extraCompetitorTerms: options.extraCompetitorTerms || [],
+            siblingCornerHint
           });
+
+      recordCornerObservations(res);
 
       if (res.swapped) {
         swappedCount++;
@@ -2540,6 +3167,50 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
 
       updatedPaths.push(res.outputPath || slidePath);
       slideReports.push({ slideIndex: i + 1, ...res });
+    }
+
+    // Backfill pass: if early slides (e.g. Slide 1 or 2) missed a corner watermark before sibling consensus formed,
+    // re-check ONLY those missed non-divider slides using the confirmed carousel corner hint!
+    const finalCornerHint = buildConsensusCornerHint();
+    if (finalCornerHint) {
+      for (let i = 0; i < activePaths.length; i++) {
+        const rep = slideReports[i];
+        const hasAnyBrandDet = Array.isArray(rep?.detections) && rep.detections.length > 0;
+        if (hasAnyBrandDet) continue;
+        const slidePath = activePaths[i];
+        const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
+        const retryRes = isVidSlide
+          ? await brandSwapVideoSlide(slidePath, {
+              sourceUsername,
+              page,
+              worker,
+              outputDir,
+              brandText,
+              isCoverSlide: i === 0,
+              accentHex: options.accentHex || null,
+              recolorHeadlineAccent: options.recolorHeadlineAccent,
+              extraCompetitorTerms: options.extraCompetitorTerms || [],
+              siblingCornerHint: finalCornerHint
+            })
+          : await brandSwapSingleSlide(slidePath, {
+              sourceUsername,
+              page,
+              worker,
+              outputDir,
+              brandText,
+              accentHex: options.accentHex || null,
+              recolorHeadlineAccent: options.recolorHeadlineAccent,
+              extraCompetitorTerms: options.extraCompetitorTerms || [],
+              siblingCornerHint: finalCornerHint
+            });
+        if (retryRes.swapped && retryRes.detections.length > 0) {
+          if (!rep.swapped) swappedCount++;
+          if (!rep.themeRecolor?.recolored && retryRes.themeRecolor?.recolored) recoloredCount++;
+          updatedPaths[i] = retryRes.outputPath || slidePath;
+          slideReports[i] = { slideIndex: i + 1, ...retryRes };
+          console.log(`[Carousel Brand Swapper] 🔁 Slide ${i + 1}/${activePaths.length}: Backfilled missed corner mark via sibling carousel memory!`);
+        }
+      }
     }
   } catch (err) {
     console.warn(`[Carousel Brand Swapper] Pipeline notice: ${err.message}`);

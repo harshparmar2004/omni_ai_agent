@@ -1056,6 +1056,75 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
           assert.strictEqual(innerRes.slideReports[1].themeRecolor.targetHex, '#CCFF00');
         }
       }
+
+      // 3-Panel Collage Bleed-Free Recoloring + Always-Underneath Handle Lockup Check (DgZSzJ3m6RL regression guard!)
+      const cCol = createCanvas(1080, 1350);
+      const colCtx = cCol.getContext('2d');
+      colCtx.fillStyle = '#181C24';
+      colCtx.fillRect(0, 0, 1080, 450);
+      // Panel 2: Vivid blue sky background that MUST NOT bleed green!
+      colCtx.fillStyle = '#2196F3';
+      colCtx.fillRect(0, 450, 1080, 320);
+      colCtx.fillStyle = '#0B0F17';
+      colCtx.fillRect(0, 770, 1080, 130);
+      // Panel 3: Vivid blue suit/backdrop that MUST NOT bleed green!
+      colCtx.fillStyle = '#1565C0';
+      colCtx.fillRect(0, 900, 1080, 310);
+      colCtx.fillStyle = '#0B0F17';
+      colCtx.fillRect(0, 1210, 1080, 140);
+      // Top-right TECHNOLOGY watermark
+      colCtx.fillStyle = '#FFFFFF';
+      colCtx.font = '900 26px Arial';
+      colCtx.textAlign = 'right';
+      colCtx.fillText('TECHNOLOGY', 1062, 40);
+      // 3 separate two-tone headline lines (Panel 1, Panel 2, Panel 3)
+      const drawColLine = (segs, y) => {
+        colCtx.font = '900 44px Arial';
+        colCtx.textAlign = 'left';
+        const tw = segs.reduce((s, g) => s + colCtx.measureText(g.t).width, 0);
+        let x = Math.round((1080 - tw) / 2);
+        for (const g of segs) {
+          colCtx.fillStyle = g.c;
+          colCtx.fillText(g.t, x, y);
+          x += colCtx.measureText(g.t).width;
+        }
+      };
+      drawColLine([{ t: 'STARTED ', c: '#FFFFFF' }, { t: 'AMAZON', c: '#29B6F6' }, { t: ' AT 30', c: '#FFFFFF' }], 410);
+      drawColLine([{ t: 'BILLIONAIRE AT ', c: '#FFFFFF' }, { t: '41', c: '#29B6F6' }], 855);
+      drawColLine([{ t: 'TRILLIONAIRE AT ', c: '#FFFFFF' }, { t: '54', c: '#29B6F6' }], 1300);
+
+      const colPath = path.join(tmpDir, 'slide_3panel_collage.jpg');
+      fs.writeFileSync(colPath, cCol.toBuffer('image/jpeg', 94));
+      const colRes = await brandSwapCarouselSlides([colPath], {
+        sourceUsername: 'technology',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'col_out')
+      });
+      assert.strictEqual(colRes.swappedCount, 1, '3-panel collage slide must be swapped');
+      assert.strictEqual(colRes.recoloredCount, 1, '3-panel collage headlines must be recolored');
+      assert.ok((colRes.slideReports[0].themeRecolor.recoloredBoxes || []).length >= 3, 'All 3 panels (AMAZON, 41, 54) must be tightly recolored');
+
+      // Assert ZERO green bleed in Panel 2 blue sky (y=520..700) AND verify #CCFF00 handle rendered below CULT INFORMATION in top-right!
+      const colOutImg = await loadImage(colRes.mediaPaths[0]);
+      const colChkC = createCanvas(1080, 1350);
+      const colChkCtx = colChkC.getContext('2d');
+      colChkCtx.drawImage(colOutImg, 0, 0);
+      const skyData = colChkCtx.getImageData(100, 520, 880, 160).data;
+      let skyLimeBleed = 0;
+      for (let i = 0; i < skyData.length; i += 4) {
+        const hsl = rgbToHsl(skyData[i], skyData[i + 1], skyData[i + 2]);
+        if (hsl.s > 0.45 && hsl.h >= 50 && hsl.h <= 105) skyLimeBleed++;
+      }
+      assert.strictEqual(skyLimeBleed, 0, `Blue sky in Panel 2 MUST have ZERO green/lime bleed (found ${skyLimeBleed})`);
+
+      // Verify #CCFF00 Instagram handle (@cult_information) was stamped right below CULT INFORMATION in top-right corner
+      const cornerData = colChkCtx.getImageData(820, 36, 255, 58).data;
+      let cornerLimeHandlePx = 0;
+      for (let i = 0; i < cornerData.length; i += 4) {
+        const hsl = rgbToHsl(cornerData[i], cornerData[i + 1], cornerData[i + 2]);
+        if (hsl.s > 0.65 && hsl.l > 0.30 && hsl.h >= 55 && hsl.h <= 95) cornerLimeHandlePx++;
+      }
+      assert.ok(cornerLimeHandlePx >= 40, `Top-right corner MUST render #CCFF00 @cult_information handle below brand name (found ${cornerLimeHandlePx} lime px)`);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1078,6 +1147,7 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     // 4. Production Pipeline Wiring Check (jobWorker.js, publisher.js mixed carousel, instagram_downloader.py GraphSidecar)
     const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jobWorker.js'), 'utf8');
     assert.ok(workerSrc.includes('brandSwapCarouselSlides'), 'jobWorker.js must invoke brandSwapCarouselSlides in production');
+    assert.ok(workerSrc.includes('brandSwapVideoSlide'), 'jobWorker.js must invoke brandSwapVideoSlide on standalone Reels');
     assert.ok(workerSrc.includes("mediaType === 'carousel'") && workerSrc.includes("mediaType === 'image'"), 'jobWorker.js must cover both carousel and single image posts');
     assert.ok(workerSrc.includes('isStoryMediaVideo'), 'jobWorker.js must route video-front carousel Stories through videoPath');
     const pubSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'publisher.js'), 'utf8');

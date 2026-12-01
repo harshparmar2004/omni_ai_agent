@@ -401,6 +401,28 @@ class JobWorkerPool {
           }
         }
 
+        // Pre-Frame Universal Reel Brand & Theme Swap:
+        // If a standalone editorial Reel (e.g. @technology / @evolving.ai) has baked-in competitor corner watermarks
+        // or static colored headline highlights (blue/gold/etc.), clean & re-theme them to our page theme BEFORE framing!
+        if (!isInfluencerPage && mediaPaths[0]) {
+          try {
+            const { brandSwapVideoSlide } = require('./carouselBrandSwapper');
+            const vidSwap = await brandSwapVideoSlide(mediaPaths[0], {
+              sourceUsername: sourceUploader || '',
+              page,
+              isCoverSlide: true
+            });
+            if (vidSwap && vidSwap.swapped && vidSwap.outputPath && fs.existsSync(vidSwap.outputPath)) {
+              mediaPaths[0] = vidSwap.outputPath;
+              feedVideoPath = vidSwap.outputPath;
+              processedMediaPaths[0] = vidSwap.outputPath;
+              console.log(`[Job Worker] 🎨 Pre-Frame Reel Brand & Theme Swap applied (${vidSwap.detections.length} mark(s), recolored=${Boolean(vidSwap.themeRecolor?.recolored)} -> ${vidSwap.themeAccent})`);
+            }
+          } catch (vidSwapErr) {
+            console.warn(`[Job Worker] Pre-frame reel brand swap notice: ${vidSwapErr.message}`);
+          }
+        }
+
         // For influencer channels, keep Feed Reel 100% full-screen photorealistic clean video (no news card frame or watermarks)
         if (!isInfluencerPage && brandingMode === 'frame') {
           try {
