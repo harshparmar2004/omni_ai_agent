@@ -560,6 +560,7 @@ function generateStoryOverlay(handle, options = {}) {
   const isMovie = !isCherry && (theme === 'movies');
   const isVideoEssay = !isCherry && (theme === 'video_essay' || theme === 'cult_information' || theme === 'evolving_ai');
   const isGTA6 = !isCherry && !isClubbing && !isMovie && !isVideoEssay;
+  const isReel = Boolean(options.isReel);
 
   // Compute or inherit dynamic geometry
   const computed = computeStoryCardGeometry(options.inputWidth || 1080, options.inputHeight || 1920);
@@ -591,9 +592,16 @@ function generateStoryOverlay(handle, options = {}) {
     bgGrad.addColorStop(0.5, 'rgba(22, 14, 18, 0.65)');
     bgGrad.addColorStop(1, 'rgba(6, 6, 8, 0.85)');
   } else if (isVideoEssay) {
-    bgGrad.addColorStop(0, 'rgba(10, 10, 14, 0.96)');
-    bgGrad.addColorStop(0.5, 'rgba(18, 18, 24, 0.88)');
-    bgGrad.addColorStop(1, 'rgba(8, 8, 10, 0.96)');
+    if (isReel) {
+      // Subtle translucent dark velvet tint so the blurred ambient video colors glow gently behind the Reel card
+      bgGrad.addColorStop(0, 'rgba(8, 10, 14, 0.72)');
+      bgGrad.addColorStop(0.5, 'rgba(12, 14, 20, 0.60)');
+      bgGrad.addColorStop(1, 'rgba(6, 8, 12, 0.78)');
+    } else {
+      bgGrad.addColorStop(0, 'rgba(10, 10, 14, 0.96)');
+      bgGrad.addColorStop(0.5, 'rgba(18, 18, 24, 0.88)');
+      bgGrad.addColorStop(1, 'rgba(8, 8, 10, 0.96)');
+    }
   } else {
     bgGrad.addColorStop(0, 'rgba(10, 2, 24, 0.82)');
     bgGrad.addColorStop(0.5, 'rgba(38, 8, 60, 0.65)');
@@ -605,12 +613,25 @@ function generateStoryOverlay(handle, options = {}) {
   // Radial vignette
   const vig = ctx.createRadialGradient(width / 2, height / 2, 350, width / 2, height / 2, 950);
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : (isClubbing ? 'rgba(0, 0, 0, 0.85)' : (isVideoEssay ? 'rgba(0, 0, 0, 0.90)' : 'rgba(0, 0, 0, 0.75)')));
+  vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : (isClubbing ? 'rgba(0, 0, 0, 0.85)' : (isVideoEssay ? (isReel ? 'rgba(0, 0, 0, 0.78)' : 'rgba(0, 0, 0, 0.90)') : 'rgba(0, 0, 0, 0.75)')));
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Center Card Cutout (smooth rounded corners)
-  const radius = 18;
+  // 2. Center Card Cutout (smooth rounded corners + soft studio elevation shadow for Cult Reels)
+  const radius = (isVideoEssay && isReel) ? 22 : 18;
+  if (isVideoEssay && isReel) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
+    ctx.shadowBlur = 46;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 16;
+    ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cardX, cardY, cardW, cardH, radius);
+    else ctx.rect(cardX, cardY, cardW, cardH);
+    ctx.fill();
+    ctx.restore();
+  }
   ctx.save();
   ctx.beginPath();
   if (ctx.roundRect) {
@@ -863,7 +884,7 @@ function generateStoryOverlay(handle, options = {}) {
     // Cult Information Ultra-Clean Minimalist Framing:
     // ZERO heavy boundaries, ZERO corner brackets, ZERO bottom bars on the media card so the edited post/reel shines cleanly!
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.strokeStyle = isReel ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.10)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(cardX, cardY, cardW, cardH, radius);
@@ -1019,21 +1040,21 @@ function generateStoryOverlay(handle, options = {}) {
     ctx.fillText(badgeText2, curX, textCenterY);
     ctx.restore();
   } else if (isVideoEssay) {
-    // Clean Highlighted Square Box at Top: "NEW POST" in Cult Electric Lime (#CCFF00)
-    const labelText = 'NEW POST';
-    const compactTop = cardY < 240;
-    const fontSize = compactTop ? 26 : 30;
-    const hBoxH = compactTop ? 52 : 62;
+    // Clean Highlighted Square Box at Top: "NEW REEL" (for Reels) or "NEW POST" (for Posts) in Cult Electric Lime (#CCFF00)
+    const labelText = isReel ? 'NEW REEL' : 'NEW POST';
+    const compactTop = cardY < 260;
+    const fontSize = compactTop ? 28 : 30;
+    const hBoxH = compactTop ? 56 : 62;
 
     ctx.save();
     ctx.font = `900 ${fontSize}px "Segoe UI", Roboto, Arial, sans-serif`;
     const textW = ctx.measureText(labelText).width;
-    const padX = compactTop ? 30 : 38;
+    const padX = compactTop ? 34 : 38;
     const hBoxW = Math.round(textW + padX * 2);
     const hBoxX = Math.round((width - hBoxW) / 2);
-    const hBoxY = Math.max(114, cardY - hBoxH - (compactTop ? 22 : 34));
+    const hBoxY = Math.max(152, cardY - hBoxH - (compactTop ? 28 : 34));
 
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.32)';
+    ctx.shadowColor = 'rgba(204, 255, 0, 0.34)';
     ctx.shadowBlur = 18;
     ctx.fillStyle = '#CCFF00';
     ctx.beginPath();
@@ -1123,11 +1144,11 @@ function generateStoryOverlay(handle, options = {}) {
     // Big, Clean Brand Name at Bottom (NO noisy CTA box/borders!)
     const pageName = (options.pageName || options.page?.name || (cleanHandle.includes('cult') ? 'Cult Information' : cleanHandle.replace(/_/g, ' '))).trim().toUpperCase();
     const bottomSpace = height - (cardY + cardH);
-    const isTightBottom = bottomSpace < 230;
-    const brandFontSize = isTightBottom ? 48 : 58;
-    const handleFontSize = isTightBottom ? 22 : 25;
-    const brandY = Math.min(height - 134, cardY + cardH + (isTightBottom ? 56 : 86));
-    const handleY = brandY + (isTightBottom ? 42 : 50);
+    const isTightBottom = bottomSpace < 270;
+    const brandFontSize = isTightBottom ? 54 : 58;
+    const handleFontSize = isTightBottom ? 23 : 25;
+    const brandY = Math.min(height - 188, cardY + cardH + (isTightBottom ? 68 : 86));
+    const handleY = brandY + (isTightBottom ? 46 : 50);
 
     ctx.save();
     ctx.textAlign = 'center';
@@ -4449,6 +4470,193 @@ async function prepareVideoForFeedCard(inputVideoPath, options = {}) {
 }
 
 /**
+ * Smart Reel Story Framer for Cult Information (@cult_information):
+ * 1. Detects wasted dead black top/bottom bars inside edited 9:16 video-essay Reels
+ *    (preserving the Cult avatar, headline, and active video window while stripping empty void)
+ *    and frames the Reel into a commanding, wide 1000px rounded Story card matching the 4:5 Post Story.
+ * 2. Extracts the primary active video band for the ambient blurred backdrop so the Story
+ *    glows with real video colors instead of flat black bars.
+ * 3. For full-bleed 9:16 Reels (zero dead bars), uses Instagram-safe 9:16 card bounds (796x1416 @ Y=244)
+ *    so the top NEW REEL box and big bottom CULT INFORMATION lockup never collide with Instagram UI.
+ */
+async function detectCultReelStoryFraming(absPath, videoWidth, videoHeight, duration = 0) {
+  const defaultGeom = computeStoryCardGeometry(videoWidth, videoHeight);
+  const ratio = videoWidth / Math.max(1, videoHeight);
+
+  // Only vertical videos (e.g. 9:16 edited Reels or standalone vertical Reels) need smart Story framing
+  if (ratio > 0.72) {
+    return { geom: defaultGeom, fgCropPrefix: '', bgCropPrefix: '', mode: 'standard' };
+  }
+
+  let tempFrame = null;
+  try {
+    const publicDir = path.join(__dirname, '..', '..', 'public');
+    const genDir = path.join(publicDir, 'generated');
+    if (!fs.existsSync(genDir)) fs.mkdirSync(genDir, { recursive: true });
+    tempFrame = path.join(genDir, `story_scan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`);
+
+    const sampleTs = duration > 0 ? Math.min(1.5, Math.max(0.2, duration * 0.25)) : 1.0;
+    execSync(
+      `ffmpeg -y -loglevel error -ss ${sampleTs.toFixed(2)} -i "${absPath}" -vframes 1 -q:v 3 "${tempFrame}"`,
+      { stdio: 'ignore', timeout: 8000 }
+    );
+
+    if (!fs.existsSync(tempFrame)) {
+      throw new Error('Sample frame not generated');
+    }
+
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(tempFrame);
+    const w = img.width;
+    const h = img.height;
+    const canvas = createCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+
+    const startX = Math.floor(w * 0.04);
+    const endX = Math.floor(w * 0.96);
+    const rowAvg = new Float32Array(h);
+    const rowMax = new Float32Array(h);
+
+    let firstContentRow = -1;
+    let lastContentRow = -1;
+
+    for (let y = 0; y < h; y++) {
+      let sum = 0;
+      let count = 0;
+      let maxLuma = 0;
+      const rowOffset = y * w * 4;
+      for (let x = startX; x < endX; x += 3) {
+        const idx = rowOffset + x * 4;
+        const luma = data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114;
+        sum += luma;
+        if (luma > maxLuma) maxLuma = luma;
+        count++;
+      }
+      const avg = count > 0 ? sum / count : 0;
+      rowAvg[y] = avg;
+      rowMax[y] = maxLuma;
+
+      // Catch circular avatar ring, white/lime headline text, AND active video rows
+      if (avg > 3.5 || maxLuma > 28) {
+        if (firstContentRow === -1) firstContentRow = y;
+        lastContentRow = y;
+      }
+    }
+
+    // Locate the primary continuous active video window (>= 15% of frame height) for the ambient backdrop
+    const spans = [];
+    let cur = null;
+    for (let y = 0; y < h; y++) {
+      if (rowAvg[y] > 4.0) {
+        if (!cur) cur = { startY: y, endY: y };
+        else cur.endY = y;
+      } else if (cur) {
+        cur.height = cur.endY - cur.startY + 1;
+        spans.push(cur);
+        cur = null;
+      }
+    }
+    if (cur) {
+      cur.height = cur.endY - cur.startY + 1;
+      spans.push(cur);
+    }
+    const videoSpans = spans.filter(s => s.height >= h * 0.15).sort((a, b) => b.height - a.height);
+    const primaryVideo = videoSpans[0] || null;
+
+    if (firstContentRow !== -1 && lastContentRow > firstContentRow) {
+      const contentSpan = lastContentRow - firstContentRow + 1;
+
+      // Case A: Edited Cult Video-Essay Reel with >= 22% empty black top/bottom void
+      if (contentSpan < h * 0.78 && contentSpan >= h * 0.25) {
+        const padTop = Math.round(h * 0.042);    // ~80px clean breathing room above avatar/headline
+        const padBottom = Math.round(h * 0.036); // ~70px clean breathing room below video
+        let cropY = Math.max(0, firstContentRow - padTop);
+        let cropBottom = Math.min(h, lastContentRow + padBottom);
+        let cropH = cropBottom - cropY;
+
+        // Keep proportions balanced & cinematic (between ~1:1 and 4:5)
+        const minCropH = Math.min(h, Math.round(w * 0.94));
+        const maxCropH = Math.min(h, Math.round(w * 1.25));
+        if (cropH < minCropH) {
+          const extra = minCropH - cropH;
+          cropY = Math.max(0, cropY - Math.floor(extra / 2));
+          cropBottom = Math.min(h, cropY + minCropH);
+          cropY = Math.max(0, cropBottom - minCropH);
+          cropH = cropBottom - cropY;
+        } else if (cropH > maxCropH) {
+          // Bias trim slightly from bottom margin so top avatar & headline stay 100% intact
+          cropH = maxCropH;
+          if (cropY + cropH > h) cropY = Math.max(0, h - cropH);
+        }
+
+        // Map scaled sample coordinates cleanly back to source video dimensions (even integers)
+        const scaleY = videoHeight / h;
+        const srcCropY = Math.floor((cropY * scaleY) / 2) * 2;
+        const srcCropH = Math.max(200, Math.min(videoHeight - srcCropY, Math.floor((cropH * scaleY) / 2) * 2));
+
+        // Frame into the same wide 1000px Story card presence as the 4:5 Post Story
+        const cardW = 1000;
+        const cardH = Math.floor(Math.max(920, Math.min(1250, Math.round(cardW * (srcCropH / videoWidth)))) / 2) * 2;
+        const cardX = Math.round((1080 - cardW) / 2);
+        const cardY = Math.round((1920 - cardH) / 2) - 8;
+
+        let bgCropPrefix = '';
+        if (primaryVideo && primaryVideo.height < h * 0.85) {
+          const bgY = Math.floor((primaryVideo.startY * scaleY) / 2) * 2;
+          const bgH = Math.max(120, Math.min(videoHeight - bgY, Math.floor((primaryVideo.height * scaleY) / 2) * 2));
+          bgCropPrefix = `crop=${videoWidth}:${bgH}:0:${bgY},`;
+        } else {
+          bgCropPrefix = `crop=${videoWidth}:${srcCropH}:0:${srcCropY},`;
+        }
+
+        return {
+          geom: {
+            ...defaultGeom,
+            cardW,
+            cardH,
+            cardX,
+            cardY,
+            ratio: cardW / cardH
+          },
+          fgCropPrefix: `crop=${videoWidth}:${srcCropH}:0:${srcCropY},`,
+          bgCropPrefix,
+          mode: 'smart_cropped_essay'
+        };
+      }
+    }
+  } catch (err) {
+    console.warn(`[FFmpeg Helper] Cult Reel Story smart-frame notice: ${err.message}`);
+  } finally {
+    if (tempFrame && fs.existsSync(tempFrame)) {
+      try { fs.unlinkSync(tempFrame); } catch (_) {}
+    }
+  }
+
+  // Case B: Full-Bleed 9:16 Vertical Reel (no dead black bars)
+  // Give generous Instagram-safe top & bottom zones so NEW REEL and big CULT INFORMATION breathe cleanly
+  const cardH = 1416;
+  const cardW = Math.floor(Math.min(820, Math.round(cardH * ratio)) / 2) * 2;
+  const cardX = Math.round((1080 - cardW) / 2);
+  const cardY = 244;
+
+  return {
+    geom: {
+      ...defaultGeom,
+      cardW,
+      cardH,
+      cardX,
+      cardY,
+      ratio: cardW / cardH
+    },
+    fgCropPrefix: '',
+    bgCropPrefix: '',
+    mode: 'full_bleed_safe_9x16'
+  };
+}
+
+/**
  * Prepares video for Instagram Story container as an authentic "Reel Reshare Card":
  * 1. Preserves original video aspect ratio in a centered card (never stretched).
  * 2. Renders dynamic ambient blurred background.
@@ -4503,9 +4711,19 @@ async function prepareVideoForStory(inputVideoPath, options = {}) {
     console.warn(`[FFmpeg Helper] Story ffprobe metadata error: ${e.message}`);
   }
 
-  // Compute dynamic card geometry tailored exactly to the video's aspect ratio
-  const geom = computeStoryCardGeometry(videoWidth, videoHeight);
-  const overlayPngPath = generateStoryOverlay(handle, { ...options, theme, ...geom });
+  // Compute dynamic card geometry tailored to the video's aspect ratio (with smart dead-space trimming for Cult Reels)
+  let geom = computeStoryCardGeometry(videoWidth, videoHeight);
+  let fgCropPrefix = '';
+  let bgCropPrefix = '';
+  if (isVideoEssay) {
+    const cultFraming = await detectCultReelStoryFraming(absPath, videoWidth, videoHeight, duration);
+    geom = cultFraming.geom;
+    fgCropPrefix = cultFraming.fgCropPrefix;
+    bgCropPrefix = cultFraming.bgCropPrefix;
+    console.log(`[FFmpeg Helper] 🎬 Cult Information Reel Story framing: mode=${cultFraming.mode} -> Card ${geom.cardW}x${geom.cardH} @ (${geom.cardX},${geom.cardY})`);
+  }
+
+  const overlayPngPath = generateStoryOverlay(handle, { ...options, theme, isReel: true, ...geom });
 
   const dir = path.dirname(absPath);
   const ext = path.extname(absPath);
@@ -4515,10 +4733,14 @@ async function prepareVideoForStory(inputVideoPath, options = {}) {
   const themeName = isCherry ? 'Cherry Rose-Gold Ambient' : (isClubbing ? 'Clubbing Cult Neon Green' : (isMovie ? 'Cinematic Movie' : (isVideoEssay ? 'Cult Information Editorial' : 'GTA 6')));
   console.log(`[FFmpeg Helper] 🎨 Composing ${themeName} Instagram Story Reel Card for @${handle} (${videoWidth}x${videoHeight} -> Card ${geom.cardW}x${geom.cardH} @ ${geom.cardX},${geom.cardY})...`);
 
+  const bgGrade = isVideoEssay
+    ? 'boxblur=16:2,eq=brightness=-0.16:contrast=1.04:saturation=1.25'
+    : 'boxblur=10:1,eq=brightness=-0.32:contrast=0.94';
+
   const filter = [
     '[0:v]split=2[bg_raw][fg_raw]',
-    '[bg_raw]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:1,eq=brightness=-0.32:contrast=0.94,scale=1080:1920:flags=fast_bilinear[bg]',
-    `[fg_raw]scale=${geom.cardW}:${geom.cardH}:force_original_aspect_ratio=increase,crop=${geom.cardW}:${geom.cardH}[card]`,
+    `[bg_raw]${bgCropPrefix}scale=270:480:force_original_aspect_ratio=increase,crop=270:480,${bgGrade},scale=1080:1920:flags=fast_bilinear[bg]`,
+    `[fg_raw]${fgCropPrefix}scale=${geom.cardW}:${geom.cardH}:force_original_aspect_ratio=increase,crop=${geom.cardW}:${geom.cardH}[card]`,
     `[bg][card]overlay=${geom.cardX}:${geom.cardY}[v1]`,
     '[v1][1:v]overlay=0:0[outv]'
   ].join(';');
