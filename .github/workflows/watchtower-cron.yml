@@ -1,10 +1,9 @@
 name: OmniStudio Watchtower 24/7 Autonomous Cron
 
-# Runs automatically every 30 minutes during IST daytime peak windows (08:30 AM – 10:00 PM IST).
-# Night blackout (09:30 PM – 08:30 AM IST) is enforced automatically in selector.js & cron_runner.js.
+# Runs automatically every 30 minutes, 24/7, monitoring all tracked pages for fresh Posts/Carousels & Reels.
 on:
   schedule:
-    - cron: '*/30 3-16 * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch: # Also allows manual trigger from GitHub web UI on demand
     inputs:
       force:

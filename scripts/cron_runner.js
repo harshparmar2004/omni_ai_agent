@@ -124,12 +124,12 @@ async function main() {
         } catch (_) {}
       }
     }
-    // Enable Watchtower automation with strict IST Peak Windows & Night Blackout
+    // Enable Watchtower 24/7 autonomous monitoring & auto-posting
     setSetting('watchtower_paused', '0');
     setSetting('peak_windows_enabled', 'true');
-    setSetting('watchtower_247_mode', 'false');
+    setSetting('watchtower_247_mode', 'true');
     pages = getPages({ isActiveOnly: true });
-    console.log(`⚡ [Cult Information Auto-Pilot] Armed for ${cultPage.handle}: mode=auto, quota=24/day (3/cycle), peak-windows=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
+    console.log(`⚡ [Cult Information Auto-Pilot] Armed 24/7 for ${cultPage.handle}: mode=auto, quota=24/day (3/cycle), 24/7=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
   }
 
   // Safe housekeeping: Expire stale queued jobs (>12h old) and stale discoveries (>24h old)
@@ -271,7 +271,7 @@ async function main() {
   const isWatchtowerPaused = getSetting('watchtower_paused', '1') === '1';
   if (isWatchtowerPaused && !isForce) {
     console.log(`\n[Cron Runner] ⏸️ Watchtower Auto-Posting is PAUSED (watchtower_paused = 1). Skipping automated Instagram publishing.`);
-  } else if (windowStatus.isNightBlackout && !isForce) {
+  } else if (windowStatus.isNightBlackout && !windowStatus.is247Mode && !isForce) {
     console.log(`\n[Cron Runner] 🌙 Indian Night Blackout Active (${windowStatus.currentTime}). Zero posting overnight to prevent Instagram bot flags. Jobs remain safely staged for morning peak.`);
   } else {
     const jobWorkerPool = require('../src/core/jobWorker');

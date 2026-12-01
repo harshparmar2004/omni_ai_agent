@@ -22,6 +22,14 @@ class WatchtowerScheduler {
   }
 
   calculateNextIntervalMs() {
+    const is247 = getSetting('watchtower_247_mode', 'false') === 'true';
+    if (is247) {
+      const jitterMin = randomInt(2, 6);
+      const totalMinutes = 28 + jitterMin; // ~30-34 min continuous 24/7 polling
+      console.log(`[Watchtower Chronos] ⚡ 24/7 Autonomous Mode Active. Next scan in ${totalMinutes}m.`);
+      return totalMinutes * 60 * 1000;
+    }
+
     const now = new Date();
     const currentHour = now.getHours() + (now.getMinutes() / 60);
 
