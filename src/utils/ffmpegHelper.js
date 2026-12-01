@@ -592,16 +592,10 @@ function generateStoryOverlay(handle, options = {}) {
     bgGrad.addColorStop(0.5, 'rgba(22, 14, 18, 0.65)');
     bgGrad.addColorStop(1, 'rgba(6, 6, 8, 0.85)');
   } else if (isVideoEssay) {
-    if (isReel) {
-      // Subtle translucent dark velvet tint so the blurred ambient video colors glow gently behind the Reel card
-      bgGrad.addColorStop(0, 'rgba(8, 10, 14, 0.72)');
-      bgGrad.addColorStop(0.5, 'rgba(12, 14, 20, 0.60)');
-      bgGrad.addColorStop(1, 'rgba(6, 8, 12, 0.78)');
-    } else {
-      bgGrad.addColorStop(0, 'rgba(10, 10, 14, 0.96)');
-      bgGrad.addColorStop(0.5, 'rgba(18, 18, 24, 0.88)');
-      bgGrad.addColorStop(1, 'rgba(8, 8, 10, 0.96)');
-    }
+    // Translucent dark-velvet wash so the blurred Post/Reel colors breathe cleanly underneath
+    bgGrad.addColorStop(0, 'rgba(7, 11, 6, 0.68)');
+    bgGrad.addColorStop(0.5, 'rgba(10, 14, 9, 0.56)');
+    bgGrad.addColorStop(1, 'rgba(5, 8, 5, 0.74)');
   } else {
     bgGrad.addColorStop(0, 'rgba(10, 2, 24, 0.82)');
     bgGrad.addColorStop(0.5, 'rgba(38, 8, 60, 0.65)');
@@ -610,19 +604,69 @@ function generateStoryOverlay(handle, options = {}) {
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
+  // Subtle diffused Cult Electric Lime (#CCFF00) blurred theme aura (tasteful, not overpowering)
+  if (isVideoEssay) {
+    ctx.save();
+    // 1a. Soft top-center Cult lime bokeh highlight behind NEW POST / NEW REEL badge
+    const topGlowY = Math.max(180, cardY - 30);
+    const topLime = ctx.createRadialGradient(width * 0.5, topGlowY, 30, width * 0.5, topGlowY, 540);
+    topLime.addColorStop(0, 'rgba(204, 255, 0, 0.17)');
+    topLime.addColorStop(0.45, 'rgba(175, 235, 0, 0.07)');
+    topLime.addColorStop(1, 'rgba(204, 255, 0, 0)');
+    ctx.fillStyle = topLime;
+    ctx.fillRect(0, 0, width, height);
+
+    // 1b. Soft bottom-center Cult lime glow highlighting CULT INFORMATION brand name
+    const botGlowY = Math.min(height - 140, cardY + cardH + 100);
+    const botLime = ctx.createRadialGradient(width * 0.5, botGlowY, 30, width * 0.5, botGlowY, 560);
+    botLime.addColorStop(0, 'rgba(204, 255, 0, 0.16)');
+    botLime.addColorStop(0.45, 'rgba(165, 225, 0, 0.06)');
+    botLime.addColorStop(1, 'rgba(204, 255, 0, 0)');
+    ctx.fillStyle = botLime;
+    ctx.fillRect(0, 0, width, height);
+
+    // 1c. Whisper-soft diagonal ambient corner bloom (top-left & bottom-right) for page identity
+    const tlBloom = ctx.createRadialGradient(width * 0.10, height * 0.16, 10, width * 0.10, height * 0.16, 460);
+    tlBloom.addColorStop(0, 'rgba(204, 255, 0, 0.09)');
+    tlBloom.addColorStop(1, 'rgba(204, 255, 0, 0)');
+    ctx.fillStyle = tlBloom;
+    ctx.fillRect(0, 0, width, height);
+
+    const brBloom = ctx.createRadialGradient(width * 0.90, height * 0.84, 10, width * 0.90, height * 0.84, 460);
+    brBloom.addColorStop(0, 'rgba(204, 255, 0, 0.08)');
+    brBloom.addColorStop(1, 'rgba(204, 255, 0, 0)');
+    ctx.fillStyle = brBloom;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
   // Radial vignette
   const vig = ctx.createRadialGradient(width / 2, height / 2, 350, width / 2, height / 2, 950);
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : (isClubbing ? 'rgba(0, 0, 0, 0.85)' : (isVideoEssay ? (isReel ? 'rgba(0, 0, 0, 0.78)' : 'rgba(0, 0, 0, 0.90)') : 'rgba(0, 0, 0, 0.75)')));
+  vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : (isClubbing ? 'rgba(0, 0, 0, 0.85)' : (isVideoEssay ? 'rgba(0, 0, 0, 0.72)' : 'rgba(0, 0, 0, 0.75)')));
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Center Card Cutout (smooth rounded corners + soft studio elevation shadow for Cult Reels)
-  const radius = (isVideoEssay && isReel) ? 22 : 18;
-  if (isVideoEssay && isReel) {
+  // 2. Center Card Cutout (smooth rounded corners + soft Cult-tinted floating shadow for Posts & Reels)
+  const radius = isVideoEssay ? 22 : 18;
+  if (isVideoEssay) {
+    // Whisper-soft diffused Cult lime aura behind the card to gently highlight the Post/Reel
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
-    ctx.shadowBlur = 46;
+    ctx.shadowColor = 'rgba(204, 255, 0, 0.22)';
+    ctx.shadowBlur = 44;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cardX, cardY, cardW, cardH, radius);
+    else ctx.rect(cardX, cardY, cardW, cardH);
+    ctx.fill();
+    ctx.restore();
+
+    // Soft studio drop shadow for crisp floating depth
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+    ctx.shadowBlur = 42;
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 16;
     ctx.fillStyle = 'rgba(0, 0, 0, 1)';
@@ -882,9 +926,9 @@ function generateStoryOverlay(handle, options = {}) {
     ctx.restore();
   } else if (isVideoEssay) {
     // Cult Information Ultra-Clean Minimalist Framing:
-    // ZERO heavy boundaries, ZERO corner brackets, ZERO bottom bars on the media card so the edited post/reel shines cleanly!
+    // ZERO heavy boundaries, ZERO corner brackets, ZERO bottom bars — just a whisper-thin subtle Cult-tinted hairline
     ctx.save();
-    ctx.strokeStyle = isReel ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.10)';
+    ctx.strokeStyle = 'rgba(204, 255, 0, 0.22)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(cardX, cardY, cardW, cardH, radius);
@@ -4830,44 +4874,58 @@ async function prepareImageForStory(inputImagePath, options = {}) {
   const img = await loadImage(absPath);
 
   // 1. Draw ambient blurred background with theme gradient
-  ctx.drawImage(img, -width * 0.25, -height * 0.25, width * 1.5, height * 1.5);
+  if (isVideoEssay) {
+    // Creamy multi-stage Gaussian bokeh blur from the post image so the background feels genuinely blurish & atmospheric
+    const smallW = 72;
+    const smallH = 128;
+    const blurCanvas = createCanvas(smallW, smallH);
+    const bCtx = blurCanvas.getContext('2d');
+    bCtx.imageSmoothingEnabled = true;
+    bCtx.imageSmoothingQuality = 'high';
+    bCtx.drawImage(img, -smallW * 0.20, -smallH * 0.20, smallW * 1.4, smallH * 1.4);
 
-  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-  if (isCherry) {
-    bgGrad.addColorStop(0, 'rgba(28, 6, 16, 0.94)');
-    bgGrad.addColorStop(0.5, 'rgba(18, 4, 12, 0.88)');
-    bgGrad.addColorStop(1, 'rgba(10, 2, 8, 0.96)');
-  } else if (isClubbing) {
-    bgGrad.addColorStop(0, 'rgba(4, 18, 10, 0.85)');
-    bgGrad.addColorStop(0.5, 'rgba(6, 28, 14, 0.72)');
-    bgGrad.addColorStop(1, 'rgba(2, 12, 6, 0.90)');
-  } else if (isMovie) {
-    bgGrad.addColorStop(0, 'rgba(8, 8, 12, 0.78)');
-    bgGrad.addColorStop(0.5, 'rgba(22, 14, 18, 0.65)');
-    bgGrad.addColorStop(1, 'rgba(6, 6, 8, 0.85)');
-  } else if (isVideoEssay) {
-    bgGrad.addColorStop(0, 'rgba(10, 10, 14, 0.96)');
-    bgGrad.addColorStop(0.5, 'rgba(18, 18, 24, 0.88)');
-    bgGrad.addColorStop(1, 'rgba(8, 8, 10, 0.96)');
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    try { ctx.filter = 'blur(28px) saturate(1.18)'; } catch (_) {}
+    ctx.drawImage(blurCanvas, -60, -60, width + 120, height + 120);
+    ctx.restore();
   } else {
-    bgGrad.addColorStop(0, 'rgba(10, 4, 24, 0.80)');
-    bgGrad.addColorStop(0.5, 'rgba(28, 8, 45, 0.65)');
-    bgGrad.addColorStop(1, 'rgba(8, 2, 16, 0.88)');
-  }
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, -width * 0.25, -height * 0.25, width * 1.5, height * 1.5);
 
-  // Radial vignette
-  const vig = ctx.createRadialGradient(width / 2, height / 2, 350, width / 2, height / 2, 950);
-  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : ((isClubbing || isMovie) ? 'rgba(0, 0, 0, 0.85)' : (isVideoEssay ? 'rgba(0, 0, 0, 0.90)' : 'rgba(0, 0, 0, 0.70)')));
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, width, height);
+    const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+    if (isCherry) {
+      bgGrad.addColorStop(0, 'rgba(28, 6, 16, 0.94)');
+      bgGrad.addColorStop(0.5, 'rgba(18, 4, 12, 0.88)');
+      bgGrad.addColorStop(1, 'rgba(10, 2, 8, 0.96)');
+    } else if (isClubbing) {
+      bgGrad.addColorStop(0, 'rgba(4, 18, 10, 0.85)');
+      bgGrad.addColorStop(0.5, 'rgba(6, 28, 14, 0.72)');
+      bgGrad.addColorStop(1, 'rgba(2, 12, 6, 0.90)');
+    } else if (isMovie) {
+      bgGrad.addColorStop(0, 'rgba(8, 8, 12, 0.78)');
+      bgGrad.addColorStop(0.5, 'rgba(22, 14, 18, 0.65)');
+      bgGrad.addColorStop(1, 'rgba(6, 6, 8, 0.85)');
+    } else {
+      bgGrad.addColorStop(0, 'rgba(10, 4, 24, 0.80)');
+      bgGrad.addColorStop(0.5, 'rgba(28, 8, 45, 0.65)');
+      bgGrad.addColorStop(1, 'rgba(8, 2, 16, 0.88)');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Radial vignette
+    const vig = ctx.createRadialGradient(width / 2, height / 2, 350, width / 2, height / 2, 950);
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, isCherry ? 'rgba(0, 0, 0, 0.82)' : ((isClubbing || isMovie) ? 'rgba(0, 0, 0, 0.85)' : 'rgba(0, 0, 0, 0.70)'));
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   // 2. Compute dynamic card geometry tailored to image aspect ratio
   const geom = computeStoryCardGeometry(img.width, img.height);
   const { cardX, cardY, cardW, cardH } = geom;
-  const radius = 18;
+  const radius = isVideoEssay ? 22 : 18;
 
   // Draw centered image inside card with rounded corners
   ctx.save();
