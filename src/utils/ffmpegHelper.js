@@ -860,83 +860,15 @@ function generateStoryOverlay(handle, options = {}) {
     ctx.fillText('◄ ◄  DAILY MOVIE & SERIES RECOMMENDATIONS  ► ►', cardX + cardW / 2, botBarY - 14);
     ctx.restore();
   } else if (isVideoEssay) {
-    // Cult Information Editorial Archive Framing
+    // Cult Information Ultra-Clean Minimalist Framing:
+    // ZERO heavy boundaries, ZERO corner brackets, ZERO bottom bars on the media card so the edited post/reel shines cleanly!
     ctx.save();
-    const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-    borderGrad.addColorStop(0, '#CCFF00');
-    borderGrad.addColorStop(0.35, '#FFFFFF');
-    borderGrad.addColorStop(0.70, '#A6FF00');
-    borderGrad.addColorStop(1, '#CCFF00');
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.40)';
-    ctx.shadowBlur = 14;
-    ctx.strokeStyle = borderGrad;
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     if (ctx.roundRect) ctx.roundRect(cardX, cardY, cardW, cardH, radius);
     else ctx.rect(cardX, cardY, cardW, cardH);
     ctx.stroke();
-
-    // Inner subtle white rail
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(cardX + 6, cardY + 6, cardW - 12, cardH - 12, 14);
-    else ctx.rect(cardX + 6, cardY + 6, cardW - 12, cardH - 12);
-    ctx.stroke();
-
-    // 4 Minimalist Corner Tick Brackets (Documentary / Archive style)
-    const bLen = Math.min(32, Math.round(cardW * 0.06));
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#CCFF00';
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.55)';
-    ctx.shadowBlur = 8;
-
-    // TL
-    ctx.beginPath();
-    ctx.moveTo(cardX - 4, cardY + bLen); ctx.lineTo(cardX - 4, cardY - 4); ctx.lineTo(cardX + bLen, cardY - 4);
-    ctx.stroke();
-
-    // TR
-    ctx.beginPath();
-    ctx.moveTo(cardX + cardW - bLen, cardY - 4); ctx.lineTo(cardX + cardW + 4, cardY - 4); ctx.lineTo(cardX + cardW + 4, cardY + bLen);
-    ctx.stroke();
-
-    // BL
-    ctx.beginPath();
-    ctx.moveTo(cardX - 4, cardY + cardH - bLen); ctx.lineTo(cardX - 4, cardY + cardH + 4); ctx.lineTo(cardX + bLen, cardY + cardH + 4);
-    ctx.stroke();
-
-    // BR
-    ctx.beginPath();
-    ctx.moveTo(cardX + cardW - bLen, cardY + cardH + 4); ctx.lineTo(cardX + cardW + 4, cardY + cardH + 4); ctx.lineTo(cardX + cardW + 4, cardY - bLen);
-    ctx.stroke();
-
-    // Bottom Boundary Brand Bar
-    const botBarW = Math.min(640, cardW - 60);
-    const botBarX = cardX + (cardW - botBarW) / 2;
-    const botBarY = cardY + cardH - 10;
-    const botGrad = ctx.createLinearGradient(botBarX, botBarY, botBarX + botBarW, botBarY);
-    botGrad.addColorStop(0, 'rgba(204, 255, 0, 0)');
-    botGrad.addColorStop(0.2, '#CCFF00');
-    botGrad.addColorStop(0.5, '#FFFFFF');
-    botGrad.addColorStop(0.8, '#A6FF00');
-    botGrad.addColorStop(1, 'rgba(166, 255, 0, 0)');
-    ctx.fillStyle = botGrad;
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.65)';
-    ctx.shadowBlur = 12;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(botBarX, botBarY, botBarW, 6, 3);
-    else ctx.rect(botBarX, botBarY, botBarW, 6);
-    ctx.fill();
-
-    ctx.font = '800 12px "Helvetica Neue", Arial, sans-serif';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-    ctx.shadowBlur = 6;
-    ctx.fillText('◄ ◄  CULT INFORMATION • UNTOLD KNOWLEDGE  ► ►', cardX + cardW / 2, botBarY - 14);
     ctx.restore();
   } else {
     // Clubbing Cult
@@ -1087,69 +1019,33 @@ function generateStoryOverlay(handle, options = {}) {
     ctx.fillText(badgeText2, curX, textCenterY);
     ctx.restore();
   } else if (isVideoEssay) {
-    const pageName = options.pageName || options.page?.name || (cleanHandle.includes('cult') ? 'Cult Information' : cleanHandle.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
-    const badgeText1 = '[ NEW POST ]';
-    const badgeSep = '   ';
-    const badgeText2 = pageName.toUpperCase();
+    // Clean Highlighted Square Box at Top: "NEW POST" in Cult Electric Lime (#CCFF00)
+    const labelText = 'NEW POST';
+    const compactTop = cardY < 240;
+    const fontSize = compactTop ? 26 : 30;
+    const hBoxH = compactTop ? 52 : 62;
 
     ctx.save();
-    ctx.font = '900 20px "Segoe UI", Arial, sans-serif';
-    const w1 = ctx.measureText(badgeText1).width;
-    ctx.font = 'bold 18px "Segoe UI", Arial, sans-serif';
-    const wSep = ctx.measureText(badgeSep).width;
-    ctx.font = '800 20px "Segoe UI", Arial, sans-serif';
-    const w2 = ctx.measureText(badgeText2).width;
-
-    const padX = 26;
-    const hBoxW = Math.min(width - 60, Math.round(w1 + wSep + w2 + padX * 2));
-    const hBoxH = 54;
+    ctx.font = `900 ${fontSize}px "Segoe UI", Roboto, Arial, sans-serif`;
+    const textW = ctx.measureText(labelText).width;
+    const padX = compactTop ? 30 : 38;
+    const hBoxW = Math.round(textW + padX * 2);
     const hBoxX = Math.round((width - hBoxW) / 2);
-    const hBoxY = headerY;
+    const hBoxY = Math.max(114, cardY - hBoxH - (compactTop ? 22 : 34));
 
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.55)';
-    ctx.shadowBlur = 16;
-    ctx.fillStyle = 'rgba(10, 10, 14, 0.95)';
+    ctx.shadowColor = 'rgba(204, 255, 0, 0.32)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#CCFF00';
     ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(hBoxX, hBoxY, hBoxW, hBoxH, 27);
+    if (ctx.roundRect) ctx.roundRect(hBoxX, hBoxY, hBoxW, hBoxH, 6);
     else ctx.rect(hBoxX, hBoxY, hBoxW, hBoxH);
     ctx.fill();
 
-    const hbGrad = ctx.createLinearGradient(hBoxX, hBoxY, hBoxX + hBoxW, hBoxY + hBoxH);
-    hbGrad.addColorStop(0, '#CCFF00');
-    hbGrad.addColorStop(0.5, '#FFFFFF');
-    hbGrad.addColorStop(1, '#A6FF00');
-    ctx.strokeStyle = hbGrad;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
     ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(hBoxX + 2, hBoxY + 2, hBoxW - 4, hBoxH - 4, 25);
-    else ctx.rect(hBoxX + 2, hBoxY + 2, hBoxW - 4, hBoxH - 4);
-    ctx.stroke();
-
-    let curX = hBoxX + padX;
-    const textCenterY = hBoxY + hBoxH / 2 + 1;
-
-    ctx.font = '900 20px "Segoe UI", Arial, sans-serif';
-    ctx.fillStyle = '#CCFF00';
-    ctx.textAlign = 'left';
+    ctx.fillStyle = '#08090C';
+    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
-    ctx.shadowBlur = 4;
-    ctx.fillText(badgeText1, curX, textCenterY);
-    curX += w1;
-
-    ctx.font = 'bold 18px "Segoe UI", Arial, sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.50)';
-    ctx.fillText(badgeSep, curX, textCenterY);
-    curX += wSep;
-
-    ctx.font = '800 20px "Segoe UI", Arial, sans-serif';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(badgeText2, curX, textCenterY);
+    ctx.fillText(labelText, width / 2, hBoxY + hBoxH / 2 + 1);
     ctx.restore();
   } else {
     ctx.save();
@@ -1224,50 +1120,31 @@ function generateStoryOverlay(handle, options = {}) {
     ctx.fillText(`FOLLOW @${cleanHandle} FOR MORE`, width / 2, ctaBoxY + 45);
     ctx.restore();
   } else if (isVideoEssay) {
-    const ctaBoxW = Math.min(width - 80, Math.max(cardW - 40, 520));
-    const ctaBoxH = 66;
-    const ctaBoxX = Math.round((width - ctaBoxW) / 2);
-    const ctaBoxY = Math.min(height - ctaBoxH - 96, cardY + cardH + 18);
+    // Big, Clean Brand Name at Bottom (NO noisy CTA box/borders!)
+    const pageName = (options.pageName || options.page?.name || (cleanHandle.includes('cult') ? 'Cult Information' : cleanHandle.replace(/_/g, ' '))).trim().toUpperCase();
+    const bottomSpace = height - (cardY + cardH);
+    const isTightBottom = bottomSpace < 230;
+    const brandFontSize = isTightBottom ? 48 : 58;
+    const handleFontSize = isTightBottom ? 22 : 25;
+    const brandY = Math.min(height - 134, cardY + cardH + (isTightBottom ? 56 : 86));
+    const handleY = brandY + (isTightBottom ? 42 : 50);
 
     ctx.save();
-    ctx.shadowColor = 'rgba(204, 255, 0, 0.50)';
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = 'rgba(12, 12, 16, 0.95)';
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(ctaBoxX, ctaBoxY, ctaBoxW, ctaBoxH, 33);
-    else ctx.rect(ctaBoxX, ctaBoxY, ctaBoxW, ctaBoxH);
-    ctx.fill();
-
-    const ctaGrad = ctx.createLinearGradient(ctaBoxX, ctaBoxY, ctaBoxX + ctaBoxW, ctaBoxY + ctaBoxH);
-    ctaGrad.addColorStop(0, '#CCFF00');
-    ctaGrad.addColorStop(0.5, '#FFFFFF');
-    ctaGrad.addColorStop(1, '#A6FF00');
-    ctx.strokeStyle = ctaGrad;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(ctaBoxX + 2, ctaBoxY + 2, ctaBoxW - 4, ctaBoxH - 4, 31);
-    else ctx.rect(ctaBoxX + 2, ctaBoxY + 2, ctaBoxW - 4, ctaBoxH - 4);
-    ctx.stroke();
-
-    // Line 1: Primary Action
-    ctx.font = '900 17px "Segoe UI", Arial, sans-serif';
-    ctx.fillStyle = '#CCFF00';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-    ctx.shadowBlur = 6;
-    ctx.fillText('TAP TO WATCH FULL REEL  ►', width / 2, ctaBoxY + 23);
 
-    // Line 2: Follow for more build-up
-    ctx.font = 'bold 13px "Segoe UI", Arial, sans-serif';
+    // Big bold CULT INFORMATION
+    ctx.font = `900 ${brandFontSize}px "Segoe UI", Roboto, Arial, sans-serif`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.shadowBlur = 4;
-    ctx.fillText(`FOLLOW @${cleanHandle} FOR MORE DEEP KNOWLEDGE`, width / 2, ctaBoxY + 45);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 12;
+    ctx.fillText(pageName, width / 2, brandY);
+
+    // Clean @cult_information accent handle directly underneath
+    ctx.font = `700 ${handleFontSize}px "Segoe UI", Roboto, Arial, sans-serif`;
+    ctx.fillStyle = '#CCFF00';
+    ctx.shadowBlur = 6;
+    ctx.fillText(`@${cleanHandle}`, width / 2, handleY);
     ctx.restore();
   } else {
     ctx.save();
