@@ -303,13 +303,15 @@ async def scrape_profile(username, url):
                         "media_type": 'reel' if kind == 'reel' else 'image'
                     })
 
-            # 5. Fallback: If 0 items found on main profile, try /reels/ tab
-            if len(clean_candidates) == 0:
+            # 5. Also scan /reels/ tab if main profile grid had 0 items OR 0 reels,
+            # so Watchtower ALWAYS discovers BOTH fresh Posts/Carousels (/p/) AND fresh Reels (/reel/)!
+            has_any_reel = any(c.get("media_type") == "reel" for c in clean_candidates)
+            if len(clean_candidates) == 0 or not has_any_reel:
                 reels_target = f"https://www.instagram.com/{username}/reels/"
-                sys.stderr.write(f"[Scraper] 0 items on main profile. Checking reels tab: {reels_target}...\n")
+                sys.stderr.write(f"[Scraper] Scanning reels tab to capture Reels alongside Posts: {reels_target}...\n")
                 try:
                     await page.goto(reels_target, timeout=20000, wait_until="domcontentloaded")
-                    await page.wait_for_timeout(2500)
+                    await page.wait_for_timeout(2200)
                     reels_dom = await page.evaluate(r"""() => {
                         const links = Array.from(document.querySelectorAll('a[href*="/reel/"]'));
                         return links.map(a => {
@@ -326,7 +328,7 @@ async def scrape_profile(username, url):
                                 "media_type": "reel"
                             })
                 except Exception as p_err:
-                    sys.stderr.write(f"[Scraper] Reels tab fallback notice: {str(p_err)}\n")
+                    sys.stderr.write(f"[Scraper] Reels tab notice: {str(p_err)}\n")
 
             meta_desc_match = re.search(r'<meta\s+(?:property|name)="(?:og:description|description)"\s+content="([^"]*)"', raw_html, re.I)
             meta_desc = meta_desc_match.group(1) if meta_desc_match else ""

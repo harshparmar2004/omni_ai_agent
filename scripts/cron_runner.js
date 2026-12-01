@@ -113,7 +113,7 @@ async function main() {
       const defaultMap = {
         gta6: ['grandtheftauto6', 'gta6.only', 'paradoks.plays', 'gta6latest', 'rockstargames'],
         clubbing: ['tomorrowland', 'ultra', 'edc_lasvegas', 'boilerroomtv', 'cerclemusic', 'elrowofficial', 'ushuaiaibiza', 'defectedrecords'],
-        cult_information: ['evolving.ai']
+        cult_information: ['evolving.ai', 'technology']
       };
       const defaults = defaultMap[page.slug] || [];
       for (const comp of defaults) {
@@ -195,20 +195,22 @@ async function main() {
       for (const wp of winnersByPage) {
         const topW = wp.winners[0];
         const pageObj = pages.find(p => p.id === wp.pageId) || { handle: wp.handle, name: 'Connected Channel' };
+        const topKindLabel = topW.media_type === 'carousel' ? 'Carousel Post' : (topW.media_type === 'image' ? 'Post' : 'Reel');
+        const topSourceUrl = topW.url || `https://www.instagram.com/${topW.media_type === 'reel' ? 'reel' : 'p'}/${topW.shortcode}/`;
         try {
           await notifier.sendTelegramMessage(
             adminChatId,
             `🛰️ <b>Agent 2: Watchtower Pipeline Engaged</b>\n\n` +
             `📊 <b>Surveillance Summary:</b>\n` +
             `• Monitored Sources Checked: <b>${sourcesCount} accounts</b>\n` +
-            `• Fresh Reels Ingested: <b>+${newReelsCount} reels</b>\n` +
+            `• Fresh Posts & Reels Ingested: <b>+${newReelsCount} items</b>\n` +
             `• Target Audience Window: <b>${windowStatus.activeWindow ? windowStatus.activeWindow.name : 'Peak Wave'}</b>\n\n` +
-            `🎯 <b>Finalized Reel to Post:</b>\n` +
+            `🎯 <b>Finalized ${topKindLabel} to Post:</b>\n` +
             `• Destination: <b>${pageObj.handle}</b> (${pageObj.name})\n` +
-            `• Source Reel: <a href="https://www.instagram.com/reel/${topW.shortcode}/">https://www.instagram.com/reel/${topW.shortcode}/</a>\n` +
+            `• Source ${topKindLabel}: <a href="${topSourceUrl}">${topSourceUrl}</a>\n` +
             `• Source ID: <code>#${topW.shortcode}</code>\n` +
             `• Virality Composite Score: <b>${topW.compositeScore || 'High'}</b>\n\n` +
-            `⏳ <i>Pipeline active: Applying bespoke template, generating AI hook, and publishing to Feed + Story...</i>`
+            `⏳ <i>Pipeline active: Applying bespoke ${topKindLabel.toLowerCase()} algorithm, generating AI hook, and publishing to Feed + Story...</i>`
           );
         } catch (e) {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
@@ -289,12 +291,14 @@ async function main() {
             const captionSnippet = currentJob.caption
               ? currentJob.caption.split('\n').filter(Boolean).slice(0, 2).join('\n')
               : '';
+            const pubKindLabel = currentJob.media_type === 'carousel' ? 'Carousel' : (currentJob.media_type === 'image' ? 'Post' : 'Reel');
+            const pubSourceUrl = currentJob.source_url || `https://www.instagram.com/${currentJob.media_type === 'reel' ? 'reel' : 'p'}/${currentJob.shortcode}/`;
             await notifier.sendTelegramMessage(
               adminChatId,
               `🚀 <b>LIVE ON INSTAGRAM!</b>\n\n` +
               `📱 <b>Account:</b> ${page?.handle || '@' + currentJob.page_slug} (${page?.name || 'Omni Channel'})\n` +
-              `🌐 <b>Live Reel:</b> <a href="${currentJob.permalink}">${currentJob.permalink}</a>\n` +
-              `🎬 <b>Source Reel:</b> <a href="https://www.instagram.com/reel/${currentJob.shortcode}/">https://www.instagram.com/reel/${currentJob.shortcode}/</a>\n` +
+              `🌐 <b>Live ${pubKindLabel}:</b> <a href="${currentJob.permalink}">${currentJob.permalink}</a>\n` +
+              `🎬 <b>Source ${pubKindLabel}:</b> <a href="${pubSourceUrl}">${pubSourceUrl}</a>\n` +
               `🆔 <b>Media ID:</b> <code>${currentJob.ig_media_id}</code>\n\n` +
               (captionSnippet ? `📝 <b>Caption Hook:</b>\n<blockquote>${captionSnippet}</blockquote>\n\n` : '') +
               `✨ <i>Published successfully to Feed & Story via Omni AI Engine</i>`

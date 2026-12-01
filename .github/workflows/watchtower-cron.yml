@@ -92,6 +92,17 @@ jobs:
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
+      - name: 🔤 Install System Fonts for Canvas Typography
+        continue-on-error: true
+        run: |
+          if ! fc-list : family 2>/dev/null | grep -qi "liberation\|dejavu"; then
+            if [ ! -d "/usr/share/fonts/truetype/dejavu" ] && [ ! -d "/usr/share/fonts/truetype/liberation" ]; then
+              sudo apt-get update -qq || true
+              sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-liberation fontconfig || true
+            fi
+            fc-cache -fv || true
+          fi
+
       - name: 💾 Cache Pip Packages
         uses: actions/cache@v4
         id: pip-cache
@@ -108,8 +119,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-chromium-v1
 
-      - name: 🌐 Install Fast Media Stream Downloader
-        run: pip install --quiet yt-dlp requests playwright
+      - name: 🌐 Install Fast Media Stream Downloader & Scraper Browser
+        run: |
+          pip install --quiet --prefer-binary --no-compile yt-dlp requests playwright
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            python -m playwright install chromium --with-deps || python -m playwright install chromium || true
+          fi
 
       - name: 🚀 Run Autonomous Surveillance & Auto-Publish Cycle
         env:
@@ -126,6 +141,10 @@ jobs:
           CULT_INFORMATION_META_ACCESS_TOKEN: ${{ secrets.CULT_INFO_META_ACCESS_TOKEN || secrets.CULT_INFORMATION_META_ACCESS_TOKEN }}
           CULT_INFO_IG_USER_ID: ${{ secrets.CULT_INFO_IG_USER_ID || secrets.CULT_INFORMATION_IG_USER_ID || '17841462998491309' }}
           CULT_INFORMATION_IG_USER_ID: ${{ secrets.CULT_INFO_IG_USER_ID || secrets.CULT_INFORMATION_IG_USER_ID || '17841462998491309' }}
+          NEWS_META_ACCESS_TOKEN: ${{ secrets.NEWS_META_ACCESS_TOKEN || secrets.DAINIK_NEWS_META_ACCESS_TOKEN }}
+          DAINIK_NEWS_META_ACCESS_TOKEN: ${{ secrets.DAINIK_NEWS_META_ACCESS_TOKEN || secrets.NEWS_META_ACCESS_TOKEN }}
+          NEWS_IG_USER_ID: ${{ secrets.NEWS_IG_USER_ID || secrets.DAINIK_NEWS_IG_USER_ID }}
+          DAINIK_NEWS_IG_USER_ID: ${{ secrets.DAINIK_NEWS_IG_USER_ID || secrets.NEWS_IG_USER_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '8887232624:AAGI8q912YhGLF10wfPc1EtOTR1DFzkVEkI' }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '5443723531' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

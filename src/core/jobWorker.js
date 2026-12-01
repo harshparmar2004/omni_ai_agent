@@ -252,6 +252,21 @@ class JobWorkerPool {
         }) || job;
       }
 
+      // If Watchtower discovered this post/reel from a tracked source account and downloader didn't return uploader,
+      // recover the exact source page username from SQLite so brand-swapping always tracks the source page cleanly!
+      if (!sourceUploader && job?.discovered_post_id) {
+        try {
+          const { getDb } = require('../database');
+          const srcRow = getDb().prepare(
+            'SELECT sa.username FROM discovered_posts dp JOIN source_accounts sa ON dp.source_account_id = sa.id WHERE dp.id = ?'
+          ).get(job.discovered_post_id);
+          if (srcRow?.username) {
+            sourceUploader = srcRow.username;
+            console.log(`[Job Worker] 🏷️ Recovered tracked source page username from Watchtower DB: @${sourceUploader}`);
+          }
+        } catch (_) {}
+      }
+
       await this.updateTelegramProgress(job, renderStepperMsg(3, `1080p ${mediaType.toUpperCase()} ready. Generating viral caption...`));
 
       // ── Step 2: Build Caption ───────────────────────────────

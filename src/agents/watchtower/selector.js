@@ -184,7 +184,7 @@ async function evaluateAndSelectPosts(options = {}) {
       allowedCount = Math.max(1, Math.min(allowedCount, dailyQuotaRemaining || 1));
     }
 
-    // 3. Fetch candidate discoveries mapped to this page's sources (strictly video reels)
+    // 3. Fetch candidate discoveries mapped to this page's sources (BOTH Posts/Carousels AND Reels!)
     let rawCandidates = listDiscoveredPosts({
       pageId: page.id
     }).filter(c => c.status === 'new' || c.status === 'reservoir_buffer');
@@ -313,12 +313,14 @@ async function evaluateAndSelectPosts(options = {}) {
     for (const post of winners) {
       if (page.post_mode === 'auto') {
         try {
+          const inferredMediaType = post.media_type || (String(post.url || '').includes('/reel/') ? 'reel' : 'image');
           await enqueueJob({
             agent: 'watchtower',
             pageId: page.id,
             discoveredPostId: post.id,
             shortcode: post.shortcode,
             sourceUrl: post.url,
+            mediaType: inferredMediaType,
             caption: '',
             status: 'queued',
             telegramChatId: adminChatId
