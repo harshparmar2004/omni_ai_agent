@@ -514,7 +514,7 @@ class JobWorkerPool {
             const swapRes = await brandSwapCarouselSlides(carouselPaths, {
               sourceUsername: sourceUploader || '',
               page,
-              appendBrandedClosingSlide: true,
+              appendBrandedClosingSlide: false,
               topicHeadline: hookHeadline || '',
               rawCaption: rawCaption || finalCaption || ''
             });
