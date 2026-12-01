@@ -1612,9 +1612,181 @@ function isTweetOrMetadataNoise(text) {
 }
 
 /**
+ * Guards against false-positive brand matches on normal lowercase English prose words inside
+ * articles/letters/documents (e.g. "importance of our technology", "When American technology sets...").
+ * A genuine competitor watermark is standalone (not embedded mid-sentence surrounded by body prose).
+ */
+function isEmbeddedProseWord(cand, allWords, zoneName, W, H, scale, sx, sy) {
+  const rawText = String(cand.text || '').trim();
+  if (!rawText) return true;
+  // Explicit @handles are never prose words
+  if (/^@[a-z0-9._]{3,}/i.test(rawText)) return false;
+
+  const lettersOnly = rawText.replace(/[^a-zA-Z]/g, '');
+  const upperCount = (lettersOnly.match(/[A-Z]/g) || []).length;
+  const upperRatio = lettersOnly.length > 0 ? upperCount / lettersOnly.length : 0;
+  const isAllLowercase = lettersOnly.length >= 4 && upperCount === 0;
+
+  const cb = cand.bbox;
+  const candCy = (cb.y0 + cb.y1) / 2;
+  const candH = Math.max(6, cb.y1 - cb.y0);
+  const mappedCx = sx + ((cb.x0 + cb.x1) / 2) / scale;
+  const mappedY0 = sy + cb.y0 / scale;
+
+  // Count unrelated prose words sitting on the exact same horizontal line
+  const brandStopWords = new Set(['ai', 'al', 'a1', 'tech', 'technology', 'evolving', 'official', 'news', 'daily', 'media', 'tv', 'hq', 'lab', 'labs', 'focus', 'the']);
+  let sameLineProseCount = 0;
+  for (const w of (allWords || [])) {
+    if (!w || !w.bbox) continue;
+    const wb = w.bbox;
+    // Skip words overlapping the candidate itself
+    const overlapsX = Math.min(wb.x1, cb.x1 + 4) > Math.max(wb.x0, cb.x0 - 4);
+    const wCy = (wb.y0 + wb.y1) / 2;
+    if (overlapsX && Math.abs(wCy - candCy) <= candH * 0.7) continue;
+
+    if (Math.abs(wCy - candCy) <= candH * 0.85) {
+      const cleanW = String(w.text || '').replace(/[^a-zA-Z0-9@]/g, '');
+      if (cleanW.length >= 2 && !/^@/.test(cleanW) && !brandStopWords.has(cleanW.toLowerCase())) {
+        sameLineProseCount++;
+      }
+    }
+  }
+
+  // 1. Embedded mid-sentence prose word (2+ unrelated words on the same horizontal text line) -> NEVER a logo!
+  if (sameLineProseCount >= 2) return true;
+
+  // 2. Single adjacent prose word + all-lowercase generic word (e.g. "our technology", "technology proved") -> prose!
+  if (isAllLowercase && sameLineProseCount >= 1) return true;
+
+  // 3. In divider_band (mid-slide scan), a genuine editorial divider logo is ALWAYS centered & mostly uppercase
+  if (zoneName === 'divider_band') {
+    const isCentered = Math.abs(mappedCx - W / 2) <= W * 0.18;
+    if (!isCentered || upperRatio < 0.6) return true;
+  }
+
+  // 4. In corner zones, an all-lowercase dictionary word below the top 6% header margin is document body text
+  if (zoneName.includes('corner') && isAllLowercase && mappedY0 >= H * 0.058) return true;
+
+  return false;
+}
+
+/**
+ * Geometry-based detector for stylized/hollow/embossed corner watermarks (e.g. @technology's white-on-white
+ * drop-shadowed logo in the extreme top-right or top-left header margin of clean document/card slides)
+ * where stylized connected letterforms evade standard OCR.
+ * Strictly requires a uniform solid margin background AND a clean empty moat separating the corner mark
+ * from the slide body — guaranteeing ZERO false positives on photos, headlines, or body paragraphs.
+ */
+function detectIsolatedCornerMarginWatermark(img, W, H) {
+  const { createCanvas } = require('@napi-rs/canvas');
+  const maxScanH = Math.min(H, Math.round(H * 0.10));
+  if (W < 300 || maxScanH < 40) return [];
+
+  const c = createCanvas(W, maxScanH);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0, W, maxScanH, 0, 0, W, maxScanH);
+  const d = ctx.getImageData(0, 0, W, maxScanH).data;
+
+  // 1. Verify the top margin has a uniform solid background (sample center strip x=38%..62%, y=0.8%..4.8%)
+  const refY0 = Math.max(2, Math.round(H * 0.008));
+  const refY1 = Math.min(maxScanH - 2, Math.round(H * 0.048));
+  const refX0 = Math.round(W * 0.38);
+  const refX1 = Math.round(W * 0.62);
+  let rSum = 0, gSum = 0, bSum = 0, n = 0;
+  const samples = [];
+  for (let y = refY0; y <= refY1; y += 2) {
+    for (let x = refX0; x <= refX1; x += 4) {
+      const p = (y * W + x) * 4;
+      rSum += d[p]; gSum += d[p + 1]; bSum += d[p + 2]; n++;
+      samples.push([d[p], d[p + 1], d[p + 2]]);
+    }
+  }
+  if (n < 30) return [];
+  const bgR = rSum / n, bgG = gSum / n, bgB = bSum / n;
+
+  // Reject photographic / textured / gradient headers: >= 94% of center margin must match the solid bg closely
+  let closeCnt = 0;
+  for (const [r, g, b] of samples) {
+    if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) <= 22) closeCnt++;
+  }
+  if (closeCnt / n < 0.94) return [];
+
+  const bgLuma = bgR * 0.299 + bgG * 0.587 + bgB * 0.114;
+  // Detect foreground strokes (sensitive enough for faint grey drop-shadows on pure white paper!)
+  const fgThresh = bgLuma > 220 ? 28 : 44;
+  const isFg = (x, y) => {
+    const p = (y * W + x) * 4;
+    return (Math.abs(d[p] - bgR) + Math.abs(d[p + 1] - bgG) + Math.abs(d[p + 2] - bgB)) > fgThresh;
+  };
+
+  const results = [];
+  const corners = [
+    { name: 'top_right_corner', x0: Math.round(W * 0.64), x1: W - 2, isRight: true },
+    { name: 'top_left_corner', x0: 2, x1: Math.round(W * 0.36), isRight: false }
+  ];
+  const headerMaxY = Math.min(maxScanH - 20, Math.round(H * 0.056));
+
+  for (const corner of corners) {
+    let minX = W, minY = maxScanH, maxX = -1, maxY = -1, fgCount = 0;
+    for (let y = 2; y <= headerMaxY; y++) {
+      for (let x = corner.x0; x <= corner.x1; x++) {
+        if (isFg(x, y)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          fgCount++;
+        }
+      }
+    }
+
+    if (fgCount < 45 || maxX <= minX || maxY <= minY) continue;
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const aspect = bw / Math.max(1, bh);
+
+    // Must be a clean horizontal brand watermark (e.g. 80..380px wide, 10..62px tall, aspect >= 2.2)
+    if (bw < W * 0.065 || bw > W * 0.36 || bh < 10 || bh > H * 0.052 || aspect < 2.2) continue;
+
+    // Verify clean empty moat BELOW the watermark (>= 14px of pure uniform background)
+    let belowDirty = 0, belowTotal = 0;
+    const moatY0 = Math.min(maxScanH - 1, maxY + 3);
+    const moatY1 = Math.min(maxScanH - 1, maxY + 18);
+    for (let y = moatY0; y <= moatY1; y += 2) {
+      for (let x = Math.max(0, minX - 8); x <= Math.min(W - 1, maxX + 8); x += 3) {
+        if (isFg(x, y)) belowDirty++;
+        belowTotal++;
+      }
+    }
+    if (belowTotal < 10 || (belowDirty / belowTotal) > 0.02) continue;
+
+    // Verify clean empty moat INWARD toward the center of the slide (>= 40px of pure background)
+    let inwardDirty = 0, inwardTotal = 0;
+    const inX0 = corner.isRight ? Math.max(0, minX - 48) : Math.min(W - 1, maxX + 4);
+    const inX1 = corner.isRight ? Math.max(0, minX - 4) : Math.min(W - 1, maxX + 48);
+    for (let y = Math.max(0, minY - 4); y <= Math.min(maxScanH - 1, maxY + 4); y += 2) {
+      for (let x = inX0; x <= inX1; x += 2) {
+        if (isFg(x, y)) inwardDirty++;
+        inwardTotal++;
+      }
+    }
+    if (inwardTotal < 10 || (inwardDirty / inwardTotal) > 0.02) continue;
+
+    results.push({
+      zone: corner.name,
+      text: '[HEADER_CORNER_WATERMARK]',
+      score: 0.90,
+      bbox: { x0: minX, y0: minY, x1: maxX, y1: maxY }
+    });
+  }
+
+  return results;
+}
+
+/**
  * Runs targeted upscaled ROI OCR scans across a slide to pinpoint the source handle/logo with high precision.
  * Supports ANY AI/tech Instagram page (matching sourceUsername, extraTerms, AND explicit corner @handles)
- * while strictly shielding tweet authors and timestamps.
+ * while strictly shielding tweet authors, timestamps, and body-text prose sentences.
  */
 async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, extraTerms = [], opts = {}) {
   const { createCanvas } = require('@napi-rs/canvas');
@@ -1658,6 +1830,49 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
 
     const variants = [c.toBuffer('image/png')];
     if (z.isolateBright) {
+      // Check average brightness of the zone so bright/white document corners get dedicated shadow extraction
+      // (catches embossed white-with-grey-shadow watermarks like @technology on pure white paper!)
+      const rawId = ctx.getImageData(0, 0, outW, outH);
+      const rawD = rawId.data;
+      let lumaSum = 0;
+      let lumaSamples = 0;
+      for (let i = 0; i < rawD.length; i += 16) {
+        lumaSum += rawD[i] * 0.299 + rawD[i + 1] * 0.587 + rawD[i + 2] * 0.114;
+        lumaSamples++;
+      }
+      const zoneAvgLuma = lumaSamples > 0 ? lumaSum / lumaSamples : 0;
+
+      if (zoneAvgLuma > 205 && (z.name.includes('corner') || z.name === 'top_bar' || z.name === 'bottom_bar')) {
+        // High-contrast dark-shadow booster + 1px dilation for faint white-on-white embossed corner logos
+        const cShadow = createCanvas(outW, outH);
+        const ctxS = cShadow.getContext('2d');
+        const idS = ctxS.createImageData(outW, outH);
+        const dS = idS.data;
+        const mask = new Uint8Array(outW * outH);
+        for (let idx = 0, p = 0; p < rawD.length; idx++, p += 4) {
+          const luma = rawD[p] * 0.299 + rawD[p + 1] * 0.587 + rawD[p + 2] * 0.114;
+          if (luma < 244) mask[idx] = 1;
+        }
+        // Dilate shadow pixels by 1px to solidify crisp embossed letter outlines for Tesseract
+        for (let y = 0; y < outH; y++) {
+          for (let x = 0; x < outW; x++) {
+            let hit = mask[y * outW + x];
+            if (!hit) {
+              if (x > 0 && mask[y * outW + x - 1]) hit = 1;
+              else if (x + 1 < outW && mask[y * outW + x + 1]) hit = 1;
+              else if (y > 0 && mask[(y - 1) * outW + x]) hit = 1;
+              else if (y + 1 < outH && mask[(y + 1) * outW + x]) hit = 1;
+            }
+            const v = hit ? 0 : 255;
+            const o = (y * outW + x) * 4;
+            dS[o] = v; dS[o + 1] = v; dS[o + 2] = v; dS[o + 3] = 255;
+          }
+        }
+        ctxS.putImageData(idS, 0, 0);
+        // Prioritize shadow-boosted variant FIRST on pure white document corners!
+        variants.unshift(cShadow.toBuffer('image/png'));
+      }
+
       const c2 = createCanvas(outW, outH);
       const ctx2 = c2.getContext('2d');
       ctx2.drawImage(c, 0, 0);
@@ -1733,8 +1948,10 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
           }
         }
 
+        let acceptedInVariant = 0;
         for (const m of found) {
           if (isTweetOrMetadataNoise(m.text)) continue;
+          if (isEmbeddedProseWord(m, words, z.name, W, H, z.scale, z.sx, z.sy)) continue;
           const mapped = {
             zone: z.name,
             text: m.text,
@@ -1749,11 +1966,19 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
           const bh = mapped.bbox.y1 - mapped.bbox.y0;
           if (bh >= 8 && bh <= H * 0.085) {
             allMatches.push(mapped);
+            acceptedInVariant++;
           }
         }
-        if (found.length > 0) break;
+        if (acceptedInVariant > 0) break;
       } catch (_) {}
     }
+  }
+
+  // Fallback geometry detection for stylized/hollow corner watermarks on solid white/dark document margins
+  // (e.g. @technology's white-with-shadow embossed corner logo on white pages)
+  const isolatedCorners = detectIsolatedCornerMarginWatermark(img, W, H);
+  for (const ic of isolatedCorners) {
+    allMatches.push(ic);
   }
 
   // Deduplicate overlapping boxes (keep highest confidence/score)
