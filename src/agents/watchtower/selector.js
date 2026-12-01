@@ -164,19 +164,26 @@ async function evaluateAndSelectPosts(options = {}) {
 
       if (windowStatus.enabled) {
         if (windowStatus.activeWindow) {
-          const countInWindow = getPostsCountInWindow(page.id, windowStatus.windowStartIso);
-          const windowRemaining = Math.max(0, windowStatus.activeWindow.target - countInWindow);
+          // Scale peak window target proportionally to page.daily_quota (supports both 7/day and 20-24/day high-volume pages!)
+          const windowShareMap = { morning: 0.25, lunch: 0.30, evening: 0.45 };
+          const share = windowShareMap[windowStatus.activeWindow.id] || 0.35;
+          const scaledWindowTarget = dailyQuota <= 7
+            ? windowStatus.activeWindow.target
+            : Math.max(windowStatus.activeWindow.target, Math.ceil(dailyQuota * share));
 
-          console.log(`[Watchtower Selector] 🚀 Window [${windowStatus.activeWindow.name}]: ${countInWindow}/${windowStatus.activeWindow.target} posted so far.`);
+          const countInWindow = getPostsCountInWindow(page.id, windowStatus.windowStartIso);
+          const windowRemaining = Math.max(0, scaledWindowTarget - countInWindow);
+
+          console.log(`[Watchtower Selector] 🚀 Window [${windowStatus.activeWindow.name}]: ${countInWindow}/${scaledWindowTarget} posted so far (daily quota ${todayCount}/${dailyQuota}).`);
 
           if (windowRemaining === 0) {
             console.log(`[Watchtower Selector] ℹ️ Page ${page.handle} reached window target for ${windowStatus.activeWindow.name}.`);
             continue;
           }
 
-          allowedCount = Math.min(windowRemaining, dailyQuotaRemaining);
+          allowedCount = Math.min(allowedCount, windowRemaining, dailyQuotaRemaining);
         } else {
-          console.log(`[Watchtower Selector] ⏳ Outside peak windows (${windowStatus.currentTime}). Staging candidate reels in reservoir for ${windowStatus.nextWindow?.name || 'next window'}.`);
+          console.log(`[Watchtower Selector] ⏳ Outside peak windows (${windowStatus.currentTime}). Staging candidate posts/reels in reservoir for ${windowStatus.nextWindow?.name || 'next window'}.`);
           continue;
         }
       }

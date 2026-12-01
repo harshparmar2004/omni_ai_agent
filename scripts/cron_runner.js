@@ -68,30 +68,68 @@ async function main() {
   }
 
   // Ensure initial default pages exist only if DB is completely empty
-  const { createPage, createSourceAccount, getSourceAccounts } = require('../src/database');
+  const { createPage, updatePage, createSourceAccount, getSourceAccounts, updateSourceAccount, getPageById } = require('../src/database');
   let pages = getPages({ isActiveOnly: true });
 
   if (pages.length === 0) {
     console.log('📄 No pages found in database. Initializing default baseline channels...');
     const defaultPages = [
-      { slug: 'gta6', name: 'GTA 6 Updates 007', handle: '@gta6_updates_007', ig_user_id: process.env.IG_USER_ID || '29662149860039587', access_token: process.env.META_ACCESS_TOKEN || '', default_hashtags: '#gta6 #gtavi #rockstargames #vicecity #gta6leaks' },
-      { slug: 'movies', name: 'Movie Recommendations', handle: '@movie_series_365', ig_user_id: process.env.MOVIE_IG_USER_ID || '29048404444808513', access_token: process.env.MOVIE_META_ACCESS_TOKEN || '', default_hashtags: '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies' },
-      { slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', ig_user_id: process.env.CLUBBING_IG_USER_ID || '29109331262052643', access_token: process.env.CLUBBING_CULT_META_ACCESS_TOKEN || process.env.CLUBBING_META_ACCESS_TOKEN || '', default_hashtags: '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult' },
-      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || '', default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay' }
+      { slug: 'gta6', name: 'GTA 6 Updates 007', handle: '@gta6_updates_007', ig_user_id: process.env.IG_USER_ID || '29662149860039587', access_token: process.env.META_ACCESS_TOKEN || '', default_hashtags: '#gta6 #gtavi #rockstargames #vicecity #gta6leaks', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
+      { slug: 'movies', name: 'Movie Recommendations', handle: '@movie_series_365', ig_user_id: process.env.MOVIE_IG_USER_ID || '29048404444808513', access_token: process.env.MOVIE_META_ACCESS_TOKEN || '', default_hashtags: '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
+      { slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', ig_user_id: process.env.CLUBBING_IG_USER_ID || '29109331262052643', access_token: process.env.CLUBBING_CULT_META_ACCESS_TOKEN || process.env.CLUBBING_META_ACCESS_TOKEN || '', default_hashtags: '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
+      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || '', default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay', post_mode: 'auto', daily_quota: 24, posts_per_cycle: 3, min_spacing_minutes: 15 }
     ];
 
     for (const p of defaultPages) {
       createPage({
         ...p,
-        post_mode: 'review',
-        daily_quota: 7,
-        min_spacing_minutes: 90,
         attribution_enabled: 0,
         watermark_enabled: 0,
         is_active: 1
       });
     }
     pages = getPages({ isActiveOnly: true });
+  }
+
+  // Ensure Cult Information (@cult_information) is always configured for hands-free peak-window auto-posting
+  // tracking its 4 verified high-volume AI/Tech news pages (Posts/Carousels + Reels, up to 24/day within Meta safe cap)
+  const CULT_AUTONOMOUS_SOURCES = ['technology', 'evolving.ai', 'artificialintelligenceee', 'theaifocus'];
+  const LEGACY_CULT_SOURCES = new Set(['veritasium', 'mkbhd', 'wired', 'techinsider']);
+  const cultPage = pages.find(p => p.slug === 'cult_information' || (p.handle || '').includes('cult_information'));
+  if (cultPage) {
+    const cultToken = process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || cultPage.access_token || '';
+    updatePage(cultPage.id, {
+      post_mode: 'auto',
+      daily_quota: 24,
+      posts_per_cycle: 3,
+      min_spacing_minutes: 15,
+      ...(cultToken ? { access_token: cultToken } : {})
+    });
+    const existingCultSources = getSourceAccounts({ pageId: cultPage.id });
+    for (const src of existingCultSources) {
+      const uname = String(src.username || '').toLowerCase().replace(/^@+/, '');
+      if (LEGACY_CULT_SOURCES.has(uname) && src.is_active) {
+        try { updateSourceAccount(src.id, { is_active: 0 }); } catch (_) {}
+      }
+    }
+    for (const targetUser of CULT_AUTONOMOUS_SOURCES) {
+      const found = existingCultSources.find(s => String(s.username || '').toLowerCase().replace(/^@+/, '') === targetUser);
+      if (found) {
+        if (!found.is_active) {
+          try { updateSourceAccount(found.id, { is_active: 1 }); } catch (_) {}
+        }
+      } else {
+        try {
+          createSourceAccount({ username: targetUser, page_id: cultPage.id, is_active: 1 });
+        } catch (_) {}
+      }
+    }
+    // Enable Watchtower automation with strict IST Peak Windows & Night Blackout
+    setSetting('watchtower_paused', '0');
+    setSetting('peak_windows_enabled', 'true');
+    setSetting('watchtower_247_mode', 'false');
+    pages = getPages({ isActiveOnly: true });
+    console.log(`⚡ [Cult Information Auto-Pilot] Armed for ${cultPage.handle}: mode=auto, quota=24/day (3/cycle), peak-windows=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
   }
 
   // Safe housekeeping: Expire stale queued jobs (>12h old) and stale discoveries (>24h old)
@@ -113,7 +151,7 @@ async function main() {
       const defaultMap = {
         gta6: ['grandtheftauto6', 'gta6.only', 'paradoks.plays', 'gta6latest', 'rockstargames'],
         clubbing: ['tomorrowland', 'ultra', 'edc_lasvegas', 'boilerroomtv', 'cerclemusic', 'elrowofficial', 'ushuaiaibiza', 'defectedrecords'],
-        cult_information: ['evolving.ai', 'technology']
+        cult_information: ['technology', 'evolving.ai', 'artificialintelligenceee', 'theaifocus']
       };
       const defaults = defaultMap[page.slug] || [];
       for (const comp of defaults) {
@@ -170,10 +208,10 @@ async function main() {
 
   const notifier = require('../src/core/notifier');
 
-  // 4. Run Watchtower Surveillance Scanner across competitor accounts
+  // 4. Run Watchtower Surveillance Scanner across competitor accounts (limit=12 to capture 10-20 posts+reels/day!)
   const { scanAllSources } = require('../src/agents/watchtower/scanner');
-  console.log('\n[Cron Runner] 🛰️ Step 1: Scanning monitored competitor accounts...');
-  const scanResult = await scanAllSources({ limit: 6, quick: isDryRun });
+  console.log('\n[Cron Runner] 🛰️ Step 1: Scanning monitored competitor accounts (Posts/Carousels + Reels)...');
+  const scanResult = await scanAllSources({ limit: 12, quick: isDryRun });
   console.log(`[Cron Runner] ✓ Scan complete. Monitored sources checked.`);
 
   // 5. Evaluate and Select Candidate Posts (Virality Scoring)
@@ -306,6 +344,10 @@ async function main() {
             console.log(`[Cron Runner] 📱 Live confirmation sent to ${adminChatId}`);
           } catch (tgErr) {
             console.warn(`[Cron Runner] Telegram notification warning: ${tgErr.message}`);
+          }
+          // Polite pacing gap between consecutive publishes inside a multi-post peak cycle
+          if (publishedByPage[job.page_id] < targetPerCycle) {
+            await new Promise(r => setTimeout(r, 12000));
           }
         } else {
           console.log(`[Cron Runner] ℹ️ Job #${job.id} ended with status: ${currentJob?.status}`);
