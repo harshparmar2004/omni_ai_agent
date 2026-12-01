@@ -298,10 +298,30 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
             is_carousel_item: true,
             access_token: token
           };
-      childRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
-        params: childParams,
-        timeout: 30000
-      });
+      let lastErr = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          childRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
+            params: childParams,
+            timeout: 30000
+          });
+          lastErr = null;
+          break;
+        } catch (attemptErr) {
+          lastErr = attemptErr;
+          const metaCode = attemptErr.response?.data?.error?.code;
+          const metaSubcode = attemptErr.response?.data?.error?.error_subcode;
+          const isTransientFetch = metaCode === 9004 || metaSubcode === 2207052 || !attemptErr.response;
+          if (isTransientFetch && attempt < 3) {
+            const backoffMs = attempt * 4000;
+            console.warn(`[Publisher] ⏳ Carousel item ${i + 1} transient fetch error (Meta ${metaCode}/${metaSubcode}). Retrying in ${backoffMs / 1000}s (attempt ${attempt + 1}/3)...`);
+            await new Promise(r => setTimeout(r, backoffMs));
+            continue;
+          }
+          throw attemptErr;
+        }
+      }
+      if (lastErr) throw lastErr;
     } catch (itemErr) {
       throw formatMetaError(itemErr, `Carousel child item ${i + 1} creation failed`);
     }

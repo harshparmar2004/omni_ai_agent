@@ -27,6 +27,22 @@ function hasDirectCloudflared() {
   }
 }
 
+async function waitForTunnelDnsReady(url, maxWaitMs = 12000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await axios.get(url, { timeout: 3500, validateStatus: () => true });
+      if (res.status && res.status !== 530 && res.status !== 502) {
+        // Give global edge resolvers 1.5s cushion after local DNS resolves
+        await new Promise(r => setTimeout(r, 1500));
+        return true;
+      }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 1200));
+  }
+  return false;
+}
+
 /**
  * Launch Cloudflare Edge Tunnel
  */
@@ -68,7 +84,7 @@ function launchCloudflareTunnel(port = 4000) {
         if (!resolved) {
           resolved = true;
           clearTimeout(timeout);
-          resolve(urlFound);
+          waitForTunnelDnsReady(urlFound).then(() => resolve(urlFound));
         }
       }
     };
