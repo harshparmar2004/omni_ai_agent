@@ -385,13 +385,15 @@ function tintWhiteWordInBox(data, W, H, bbox, themeAccent, pad = 3) {
 }
 
 /**
- * Detects & highlights power words inside an all-white editorial headline region (e.g. @evolving.ai)
+ * Detects & highlights power words inside an all-white editorial headline region (e.g. @evolving.ai, news summary cards)
  * into our destination page's signature theme color while preserving exact font typography & anti-aliasing.
+ * STRICTLY verifies per-word dark backdrop halo so black text on white/cream paper cards (like tweets/articles)
+ * is NEVER tinted!
  */
-async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, themeAccent) {
+async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, themeAccent, preferredKeywords = []) {
   if (!worker || (hy1 - hy0) < 60) return { recolored: false };
 
-  // Verify dark editorial backdrop (median dark pixels in region >= 35%) so we never tint white clouds/shirts in bright photos
+  // Verify dark editorial backdrop (median dark pixels in region >= 38%) so we never tint white clouds/shirts in bright photos
   let darkPx = 0, samplePx = 0;
   for (let y = hy0; y < hy1; y += 3) {
     for (let x = 0; x < W; x += 3) {
@@ -401,7 +403,7 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
       samplePx++;
     }
   }
-  if (samplePx === 0 || (darkPx / samplePx) < 0.35) return { recolored: false };
+  if (samplePx === 0 || (darkPx / samplePx) < 0.38) return { recolored: false };
 
   const { createCanvas } = require('@napi-rs/canvas');
   const sh = hy1 - hy0;
@@ -428,7 +430,7 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
   }
 
   const minHeadlineH = Math.max(22, Math.round(H * 0.020));
-  const maxHeadlineH = Math.round(H * 0.16);
+  const maxHeadlineH = Math.round(H * 0.14);
   const candidates = rawWords
     .map(w => ({
       text: String(w.text || '').trim(),
@@ -444,7 +446,28 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
     .filter(w => {
       const bh = w.bbox.y1 - w.bbox.y0;
       const bw = w.bbox.x1 - w.bbox.x0;
-      return w.clean.length >= 1 && bh >= minHeadlineH && bh <= maxHeadlineH && bw >= 12 && w.confidence >= 42;
+      if (!(w.clean.length >= 1 && bh >= minHeadlineH && bh <= maxHeadlineH && bw >= 12 && w.confidence >= 45)) {
+        return false;
+      }
+      // CRITICAL WHITE-CARD GUARD: Verify THIS word sits on a dark background (white letters on dark card),
+      // NOT black letters printed on a white/cream card (e.g. Substack/Twitter article card "Frontier, Part 2")!
+      const halo = sampleHaloStats(data, W, H, w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1);
+      if (halo.luma >= 82) return false;
+
+      let darkInBox = 0, brightInBox = 0, totInBox = 0;
+      for (let y = Math.max(0, w.bbox.y0); y < Math.min(H, w.bbox.y1); y++) {
+        for (let x = Math.max(0, w.bbox.x0); x < Math.min(W, w.bbox.x1); x++) {
+          const p = (y * W + x) * 4;
+          const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+          totInBox++;
+          if (luma < 65) darkInBox++;
+          else if (luma > 160) brightInBox++;
+        }
+      }
+      if (totInBox === 0) return false;
+      const darkRatio = darkInBox / totInBox;
+      const brightRatio = brightInBox / totInBox;
+      return darkRatio >= 0.18 && brightRatio >= 0.12 && brightRatio <= 0.78;
     });
 
   if (candidates.length < 3) return { recolored: false };
@@ -456,7 +479,20 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
 
   if (headlineWords.length < 3) return { recolored: false };
 
-  const selected = selectEditorialPowerWords(headlineWords);
+  // Honor Gemini Vision preferredKeywords if provided, falling back to deterministic selectEditorialPowerWords
+  let selected = [];
+  if (Array.isArray(preferredKeywords) && preferredKeywords.length > 0) {
+    const prefSet = new Set(
+      preferredKeywords
+        .flatMap(k => String(k || '').toUpperCase().split(/\s+/))
+        .map(t => t.replace(/[^A-Z0-9$%]/g, ''))
+        .filter(t => t.length >= 2)
+    );
+    selected = headlineWords.filter(w => prefSet.has(w.clean.toUpperCase()));
+  }
+  if (selected.length < 2) {
+    selected = selectEditorialPowerWords(headlineWords);
+  }
   if (selected.length === 0) return { recolored: false };
 
   let totalTinted = 0;
@@ -475,6 +511,12 @@ async function tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, the
       recoloredPx: totalTinted,
       blockY0,
       blockY1,
+      recoloredBoxes: selected.map(sw => ({
+        x0: Math.max(0, sw.bbox.x0 - 4),
+        y0: Math.max(0, sw.bbox.y0 - 4),
+        x1: Math.min(W, sw.bbox.x1 + 4),
+        y1: Math.min(H, sw.bbox.y1 + 4)
+      })),
       words: selected.map(w => w.text)
     };
   }
@@ -1066,14 +1108,50 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     };
   }
 
-  // MODE 2B: Universal Blind All-White Editorial Headline (no divider bar & no competitor highlight color, e.g. white text on dark news card)
-  const bottomY0 = Math.round(H * 0.64);
-  const bottomDom = findDominantHueInRegion(data, W, H, 0, bottomY0, W, H);
-  if (!bottomDom.found || bottomDom.satRatio < 0.015) {
-    const blindWhite = await tintAllWhiteHeadlineRegion(data, img, W, H, bottomY0, H, worker, themeAccent);
-    if (blindWhite.recolored && Array.isArray(blindWhite.words) && blindWhite.words.length >= 2) {
-      ctx.putImageData(imgObj, 0, 0);
-      return { ...blindWhite, mode: 'blind_all_white_keyword_highlight' };
+  // MODE 2B: Universal Blind All-White Editorial Headline (no divider bar & no competitor highlight color,
+  // e.g. Slide 2 dark news summary card: "Anthropic has delayed pretraining its next AI model...")
+  // NEVER runs on tweet screenshots or full-page plain text prompts!
+  const slideRole = options.slideRole || 'editorial_news_card';
+  if (slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt') {
+    // Dynamically locate the solid dark bottom text card by scanning upward from 93% to 58%,
+    // so bright colored objects ABOVE the text card (e.g. a yellow calendar) never block highlighting!
+    let darkCardTop = Math.round(H * 0.93);
+    const minCardTop = Math.round(H * 0.58);
+    let consecutiveLightRows = 0;
+    for (let y = Math.round(H * 0.92); y >= minCardTop; y -= 3) {
+      let darkInRow = 0;
+      let totalInRow = 0;
+      for (let x = Math.round(W * 0.06); x < Math.round(W * 0.94); x += 6) {
+        const p = (y * W + x) * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        const luma = r * 0.299 + g * 0.587 + b * 0.114;
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        if (luma < 45 && chroma < 26) darkInRow++;
+        totalInRow++;
+      }
+      const rowDarkRatio = totalInRow > 0 ? (darkInRow / totalInRow) : 0;
+      if (rowDarkRatio >= 0.45) {
+        darkCardTop = y;
+        consecutiveLightRows = 0;
+      } else {
+        consecutiveLightRows++;
+        if (consecutiveLightRows >= 4) break;
+      }
+    }
+
+    const cardY0 = Math.max(Math.round(H * 0.60), darkCardTop);
+    const cardY1 = Math.round(H * 0.94);
+    if (cardY1 - cardY0 >= 90) {
+      const cardDom = findDominantHueInRegion(data, W, H, 0, cardY0, W, cardY1);
+      if (!cardDom.found || cardDom.satRatio < 0.015) {
+        const blindWhite = await tintAllWhiteHeadlineRegion(
+          data, img, W, H, cardY0, cardY1, worker, themeAccent, options.preferredKeywords || []
+        );
+        if (blindWhite.recolored && Array.isArray(blindWhite.words) && blindWhite.words.length >= 2) {
+          ctx.putImageData(imgObj, 0, 0);
+          return { ...blindWhite, mode: 'blind_all_white_keyword_highlight' };
+        }
+      }
     }
   }
 
@@ -1488,17 +1566,19 @@ function findHorizontalDividerCandidateRows(img) {
       const cL = getLuma(x, y);
       const aL = getLuma(x, y - 6);
       const bL = getLuma(x, y + 6);
-      if (cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6))) leftLinePx++;
+      // STRICT thin hairline check: BOTH above (y-6) AND below (y+6) must be significantly darker than row y!
+      // Prevents thick white meme text ("FROM MAKING DANGEROUS AI") or text paragraphs from hallucinating divider lines!
+      if (cL > 60 && (cL - aL) >= 18 && (cL - bL) >= 18) leftLinePx++;
     }
     for (let x = rightX1; x <= rightX2; x += 2) {
       const cL = getLuma(x, y);
       const aL = getLuma(x, y - 6);
       const bL = getLuma(x, y + 6);
-      if (cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6))) rightLinePx++;
+      if (cL > 60 && (cL - aL) >= 18 && (cL - bL) >= 18) rightLinePx++;
     }
     const leftRatio = leftLinePx / Math.max(1, (leftX2 - leftX1) / 2);
     const rightRatio = rightLinePx / Math.max(1, (rightX2 - rightX1) / 2);
-    if (leftRatio >= 0.42 && rightRatio >= 0.42) {
+    if (leftRatio >= 0.55 && rightRatio >= 0.55) {
       hits.push({ y, score: leftRatio + rightRatio });
     }
   }
@@ -1518,35 +1598,53 @@ function findHorizontalDividerCandidateRows(img) {
 }
 
 /**
- * Runs targeted upscaled ROI OCR scans across a slide to pinpoint the source handle/logo with high precision.
+ * Detects tweet timestamps / UI chrome ("3:01 PM", "Nov 28", "1.6M Views", "Made with Grok", "imgflip.com")
+ * so we NEVER mistake tweet metadata for a competitor Instagram watermark!
  */
-async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, extraTerms = []) {
+function isTweetOrMetadataNoise(text) {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (/\b\d{1,2}:\d{2}\s*(?:am|pm)\b/i.test(s)) return true;
+  if (/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s*\d{1,2}\b/i.test(s)) return true;
+  if (/\b\d+(?:\.\d+)?[km]?\s*views?\b/i.test(s)) return true;
+  if (/\b(?:made\s+with|grok|imgflip|repost|quote|likes|bookmarks)\b/i.test(s)) return true;
+  return false;
+}
+
+/**
+ * Runs targeted upscaled ROI OCR scans across a slide to pinpoint the source handle/logo with high precision.
+ * Supports ANY AI/tech Instagram page (matching sourceUsername, extraTerms, AND explicit corner @handles)
+ * while strictly shielding tweet authors and timestamps.
+ */
+async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, extraTerms = [], opts = {}) {
   const { createCanvas } = require('@napi-rs/canvas');
   const W = img.width;
   const H = img.height;
+  const isCoverSlide = opts.isCoverSlide !== false;
+  const ownHandleClean = String(opts.ownHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
   // Targeted zones where Instagram news/carousel pages place their logos:
-  // 0. Precision Divider-Line Strip (if flanking ──── lines exist in Y=38%..78%, isolate ONLY the center brand strip!)
-  // 1. Top bar (corner watermarks on slides 2..N)
-  // 2. Divider/headline band (outro slide centered brand without flanking lines)
-  // 3. Bottom bar (bottom corner/footer watermarks)
   const zones = [];
-  const dividerRows = findHorizontalDividerCandidateRows(img);
-  for (const dy of dividerRows) {
-    const stripH = Math.max(46, Math.round(H * 0.044));
-    const sy = Math.max(0, dy - Math.round(stripH / 2));
-    const sx = Math.round(W * 0.24);
-    const sw = Math.round(W * 0.52);
-    zones.push({ name: 'divider_line_strip', sx, sy, sw, sh: Math.min(H - sy, stripH), scale: 3.0, isolateBright: true });
+  if (isCoverSlide) {
+    const dividerRows = findHorizontalDividerCandidateRows(img);
+    for (const dy of dividerRows) {
+      const stripH = Math.max(46, Math.round(H * 0.044));
+      const sy = Math.max(0, dy - Math.round(stripH / 2));
+      const sx = Math.round(W * 0.24);
+      const sw = Math.round(W * 0.52);
+      zones.push({ name: 'divider_line_strip', sx, sy, sw, sh: Math.min(H - sy, stripH), scale: 3.0, isolateBright: true });
+    }
   }
 
   zones.push(
     { name: 'top_right_corner', sx: Math.round(W * 0.54), sy: 0, sw: W - Math.round(W * 0.54), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
     { name: 'top_left_corner', sx: 0, sy: 0, sw: Math.round(W * 0.46), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
     { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: true },
-    { name: 'divider_band', sx: 0, sy: Math.round(H * 0.45), sw: W, sh: Math.round(H * 0.34), scale: 2.2, isolateBright: true },
-    { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.85), sw: W, sh: H - Math.round(H * 0.85), scale: 2.5, isolateBright: true }
+    { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.88), sw: W, sh: H - Math.round(H * 0.88), scale: 2.8, isolateBright: true }
   );
+  if (isCoverSlide) {
+    zones.push({ name: 'divider_band', sx: 0, sy: Math.round(H * 0.45), sw: W, sh: Math.round(H * 0.34), scale: 2.2, isolateBright: true });
+  }
 
   const allMatches = [];
 
@@ -1558,10 +1656,8 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
     const ctx = c.getContext('2d');
     ctx.drawImage(img, z.sx, z.sy, z.sw, z.sh, 0, 0, outW, outH);
 
-    // Multi-pass contrast isolation for white text over BOTH dark AND bright beige/grey photo backgrounds!
     const variants = [c.toBuffer('image/png')];
     if (z.isolateBright) {
-      // Pass 1: Standard bright-white isolation (dark/medium photo backgrounds)
       const c2 = createCanvas(outW, outH);
       const ctx2 = c2.getContext('2d');
       ctx2.drawImage(c, 0, 0);
@@ -1576,7 +1672,6 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
       ctx2.putImageData(id, 0, 0);
       variants.push(c2.toBuffer('image/png'));
 
-      // Pass 2: Strict pure-white isolation (separates white corner watermarks from bright beige/grey walls!)
       if (z.name.includes('corner') || z.name === 'top_bar' || z.name === 'bottom_bar') {
         const c3 = createCanvas(outW, outH);
         const ctx3 = c3.getContext('2d');
@@ -1592,7 +1687,6 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
         ctx3.putImageData(id3, 0, 0);
         variants.push(c3.toBuffer('image/png'));
 
-        // Pass 3: Mid-white anti-red/colored isolation (catches white watermarks over bright red/blue/yellow photos!)
         const c4 = createCanvas(outW, outH);
         const ctx4 = c4.getContext('2d');
         ctx4.drawImage(c, 0, 0);
@@ -1613,8 +1707,34 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
       try {
         const res = await worker.recognize(buf, {}, { blocks: true });
         const words = extractWordsFromTesseract(res.data);
+        const lineText = words.map(w => w.text).join(' ');
+        if (z.name === 'bottom_bar' && isTweetOrMetadataNoise(lineText) && !sourceUsername) continue;
+
         const found = matchCompetitorHandleWords(words, sourceUsername, extraTerms);
+
+        // Universal ANY-AI-page corner @handle detector: catches "@theaireport", "@ainews", "@futuretools"
+        // strictly in outer corner margins even when sourceUsername wasn't provided or differs from display name!
+        if (z.name.includes('corner') || z.name === 'bottom_bar') {
+          const hasTweetAgeBeside = /\b\d+[mhds]\b/i.test(lineText);
+          if (!hasTweetAgeBeside) {
+            for (const w of words) {
+              const rawT = String(w.text || '').trim();
+              if (!/^@[a-z0-9._]{3,28}$/i.test(rawT)) continue;
+              const cleanAt = rawT.toLowerCase().replace(/[^a-z0-9]/g, '');
+              if (ownHandleClean && (cleanAt === ownHandleClean || cleanAt.includes(ownHandleClean))) continue;
+              const mappedY0 = Math.round(z.sy + w.bbox.y0 / z.scale);
+              const mappedY1 = Math.round(z.sy + w.bbox.y1 / z.scale);
+              const mappedCx = Math.round(z.sx + ((w.bbox.x0 + w.bbox.x1) / 2) / z.scale);
+              const inStrictCorner = (mappedY1 <= H * 0.085 || mappedY0 >= H * 0.905) && (mappedCx <= W * 0.36 || mappedCx >= W * 0.64);
+              if (inStrictCorner && (w.confidence || 0) >= 58) {
+                found.push({ text: rawT, score: 0.92, bbox: { ...w.bbox } });
+              }
+            }
+          }
+        }
+
         for (const m of found) {
+          if (isTweetOrMetadataNoise(m.text)) continue;
           const mapped = {
             zone: z.name,
             text: m.text,
@@ -1626,13 +1746,12 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
               y1: Math.round(z.sy + m.bbox.y1 / z.scale)
             }
           };
-          // Skip giant headline text (brand watermarks are <= 8% of image height)
           const bh = mapped.bbox.y1 - mapped.bbox.y0;
           if (bh >= 8 && bh <= H * 0.085) {
             allMatches.push(mapped);
           }
         }
-        if (found.length > 0) break; // Found in first variant of this zone
+        if (found.length > 0) break;
       } catch (_) {}
     }
   }
@@ -1683,19 +1802,19 @@ function detectStandaloneDividerBarLockup(imgData, W, H, dividerRows) {
     }
     if (sampleBelow === 0 || (darkBelow / sampleBelow) < 0.38) continue;
 
-    // Find left & right horizontal line extents on row dy (supports crisp white & subtle grey hairlines)
+    // Find left & right horizontal line extents on row dy (STRICT thin continuous hairline: darker BOTH above & below!)
     const midX = Math.round(W / 2);
     let leftEnd = -1, leftStart = -1, leftRun = 0;
     for (let x = midX - Math.round(W * 0.04); x >= 10; x--) {
       const cL = getLuma(x, dy);
       const aL = getLuma(x, dy - 6);
       const bL = getLuma(x, dy + 6);
-      const isLine = cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6));
+      const isLine = cL > 60 && (cL - aL) >= 18 && (cL - bL) >= 18;
       if (isLine) {
         if (leftEnd === -1) leftEnd = x;
         leftStart = x;
         leftRun++;
-      } else if (leftRun > 0 && (leftStart - x) > 16) {
+      } else if (leftRun > 0 && (leftStart - x) > 14) {
         break;
       }
     }
@@ -1705,12 +1824,12 @@ function detectStandaloneDividerBarLockup(imgData, W, H, dividerRows) {
       const cL = getLuma(x, dy);
       const aL = getLuma(x, dy - 6);
       const bL = getLuma(x, dy + 6);
-      const isLine = cL > 55 && ((cL - (aL + bL) * 0.5) > 13 || (cL - bL > 18 && cL - aL > 6));
+      const isLine = cL > 60 && (cL - aL) >= 18 && (cL - bL) >= 18;
       if (isLine) {
         if (rightStart === -1) rightStart = x;
         rightEnd = x;
         rightRun++;
-      } else if (rightRun > 0 && (x - rightEnd) > 16) {
+      } else if (rightRun > 0 && (x - rightEnd) > 14) {
         break;
       }
     }
@@ -1837,11 +1956,11 @@ function expandCornerHeaderBounds(imgData, W, H, box, uiScale = 1.0) {
     return (dr + dg + db) > 54; // Detects white text, circular avatar borders, [AI] boxes, blue verified checkmarks
   };
 
-  // Vertical search band generous enough to catch circular avatars centered beside the text
-  const scanY0 = Math.max(minBarY, box.y0 - Math.round(28 * uiScale));
-  const scanY1 = Math.min(maxBarY, box.y1 + Math.round(34 * uiScale));
-  const maxGapX = Math.max(22, Math.round(32 * uiScale));
-  const maxHorizExpand = Math.round(W * 0.24);
+  // Vertical search band tight enough to catch adjacent circular avatars without smearing extra photo background
+  const scanY0 = Math.max(minBarY, box.y0 - Math.round(22 * uiScale));
+  const scanY1 = Math.min(maxBarY, box.y1 + Math.round(26 * uiScale));
+  const maxGapX = Math.max(16, Math.round(22 * uiScale));
+  const maxHorizExpand = Math.round(W * 0.18);
 
   // Scan LEFT to swallow circular profile avatar logo
   let x0 = box.x0;
@@ -1913,8 +2032,8 @@ function expandCornerHeaderBounds(imgData, W, H, box, uiScale = 1.0) {
     }
   }
 
-  // Pad MUST exceed the alpha-feather width so avatars & verified checkmarks sit 100% inside the opaque core!
-  const pad = Math.round(24 * uiScale);
+  // Tight surgical padding (strictly > feather=5px so text/avatars sit 100% inside opaque core with ZERO excess blur!)
+  const pad = Math.round(9 * uiScale);
   return {
     x0: Math.max(0, x0 - pad),
     y0: Math.max(0, y0 - pad),
@@ -1966,7 +2085,7 @@ function buildSeamlessCornerErasePatch(srcData, W, H, bounds, uiScale = 1.0) {
     return [r / n, g / n, b / n];
   };
 
-  const feather = Math.max(8, Math.round(14 * uiScale));
+  const feather = Math.max(4, Math.round(5 * uiScale));
   let lumaSum = 0;
 
   for (let ly = 0; ly < rh; ly++) {
@@ -2020,24 +2139,67 @@ function buildSeamlessCornerErasePatch(srcData, W, H, bounds, uiScale = 1.0) {
 }
 
 /**
- * Extends corner erasure bounds toward the nearest horizontal edge so partially truncated OCR matches
- * (e.g. "TECHNOLOG" missing its trailing "Y" against bright/red pixels) NEVER leave behind stray letter tails!
+ * Pixel-guided tight tail extension: scans outward from a corner detection strictly for actual remaining
+ * letter/icon pixels (e.g. a trailing "Y" in "TECHNOLOGY"), stopping immediately once clean background resumes
+ * so we NEVER over-blur or smear surrounding background imagery!
  */
-function extendCornerTailBounds(bounds, origBox, W, H, uiScale = 1.0) {
+function extendCornerTailBounds(bounds, origBox, W, H, uiScale = 1.0, imgData = null) {
   const centerX = (origBox.x0 + origBox.x1) / 2;
   const isRight = centerX >= W * 0.50;
   let { x0, y0, x1, y1 } = bounds;
 
-  if (isRight && origBox.x1 >= W * 0.76) {
-    x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(38 * uiScale), Math.round(W * 0.992)));
-    x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(16 * uiScale)));
-  } else if (!isRight && origBox.x0 <= W * 0.24) {
-    x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(30 * uiScale), Math.round(W * 0.008)));
-    x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(32 * uiScale)));
+  if (imgData) {
+    const halo = sampleHaloStats(imgData, W, H, origBox.x0, origBox.y0, origBox.x1, origBox.y1);
+    const isFgPx = (x, y) => {
+      const ix = Math.max(0, Math.min(W - 1, x));
+      const iy = Math.max(0, Math.min(H - 1, y));
+      const p = (iy * W + ix) * 4;
+      const diff = Math.abs(imgData[p] - halo.r) + Math.abs(imgData[p + 1] - halo.g) + Math.abs(imgData[p + 2] - halo.b);
+      const luma = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+      return diff > 68 || (halo.luma < 150 && luma > 210);
+    };
+    const maxTail = Math.round(32 * uiScale);
+    const stopGap = Math.max(5, Math.round(7 * uiScale));
+
+    if (isRight && origBox.x1 >= W * 0.74) {
+      let gap = 0;
+      let farX = origBox.x1;
+      for (let x = origBox.x1 + 1; x <= Math.min(W - 1, origBox.x1 + maxTail); x++) {
+        let hits = 0;
+        for (let y = origBox.y0; y <= origBox.y1; y += 2) {
+          if (isFgPx(x, y)) hits++;
+        }
+        if (hits >= 2) { farX = x; gap = 0; }
+        else { gap++; if (gap > stopGap) break; }
+      }
+      x1 = Math.min(W - 1, Math.max(x1, farX + Math.round(7 * uiScale)));
+      x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(7 * uiScale)));
+    } else if (!isRight && origBox.x0 <= W * 0.26) {
+      let gap = 0;
+      let farX = origBox.x0;
+      for (let x = origBox.x0 - 1; x >= Math.max(0, origBox.x0 - maxTail); x--) {
+        let hits = 0;
+        for (let y = origBox.y0; y <= origBox.y1; y += 2) {
+          if (isFgPx(x, y)) hits++;
+        }
+        if (hits >= 2) { farX = x; gap = 0; }
+        else { gap++; if (gap > stopGap) break; }
+      }
+      x0 = Math.max(0, Math.min(x0, farX - Math.round(7 * uiScale)));
+      x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(7 * uiScale)));
+    }
+  } else {
+    if (isRight && origBox.x1 >= W * 0.76) {
+      x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(14 * uiScale)));
+      x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(8 * uiScale)));
+    } else if (!isRight && origBox.x0 <= W * 0.24) {
+      x0 = Math.max(0, Math.min(x0, origBox.x0 - Math.round(12 * uiScale)));
+      x1 = Math.min(W - 1, Math.max(x1, origBox.x1 + Math.round(12 * uiScale)));
+    }
   }
 
-  y0 = Math.max(0, Math.min(y0, origBox.y0 - Math.round(8 * uiScale)));
-  y1 = Math.min(H - 1, Math.max(y1, origBox.y1 + Math.round(8 * uiScale)));
+  y0 = Math.max(0, Math.min(y0, origBox.y0 - Math.round(6 * uiScale)));
+  y1 = Math.min(H - 1, Math.max(y1, origBox.y1 + Math.round(6 * uiScale)));
   return { ...bounds, x0, y0, x1, y1 };
 }
 
@@ -2156,34 +2318,220 @@ function drawCornerBrandLockup(ctx, W, H, opts) {
 }
 
 /**
- * Checks whether a normalized corner hint ROI from sibling slides in the same carousel actually contains
- * foreground watermark strokes on a slide where OCR missed the watermark (e.g. bright sky/wall behind white text).
+ * Safe 4x high-zoom OCR verification on a sibling carousel corner ROI:
+ * NEVER blindly overwrites tweet timestamps ("3:01 PM · Nov 28 · 1.6M Views")!
+ * Only confirms a corner watermark when zoomed OCR matches sourceUsername, extraTerms, or an explicit non-tweet @handle.
  */
-function hasCornerWatermarkActivity(imgData, W, H, normHint) {
-  if (!normHint) return false;
-  const x0 = Math.max(0, Math.floor(normHint.nx0 * W));
-  const y0 = Math.max(0, Math.floor(normHint.ny0 * H));
-  const x1 = Math.min(W - 1, Math.ceil(normHint.nx1 * W));
-  const y1 = Math.min(H - 1, Math.ceil(normHint.ny1 * H));
-  if (x1 - x0 < 20 || y1 - y0 < 8) return false;
+async function verifySiblingCornerByHighZoomOcr(img, W, H, normHint, sourceUsername, extraTerms, worker, ownHandle = '') {
+  if (!normHint || !worker) return null;
+  const padX = Math.round(W * 0.03);
+  const padY = Math.round(H * 0.015);
+  const sx = Math.max(0, Math.floor(normHint.nx0 * W) - padX);
+  const sy = Math.max(0, Math.floor(normHint.ny0 * H) - padY);
+  const ex = Math.min(W, Math.ceil(normHint.nx1 * W) + padX);
+  const ey = Math.min(H, Math.ceil(normHint.ny1 * H) + padY);
+  const sw = ex - sx;
+  const sh = ey - sy;
+  if (sw < 24 || sh < 10) return null;
 
-  const halo = sampleHaloStats(imgData, W, H, x0, y0, x1, y1);
-  let contrastPx = 0;
-  let totalPx = 0;
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const p = (y * W + x) * 4;
-      const luma = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
-      if (Math.abs(luma - halo.luma) >= 34 || luma >= 225) contrastPx++;
-      totalPx++;
-    }
+  const { createCanvas } = require('@napi-rs/canvas');
+  const scale = 4.0;
+  const outW = Math.round(sw * scale);
+  const outH = Math.round(sh * scale);
+  const c = createCanvas(outW, outH);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  // Build crisp bright-isolated pass for noisy corners
+  const cIso = createCanvas(outW, outH);
+  const ctxIso = cIso.getContext('2d');
+  ctxIso.drawImage(c, 0, 0);
+  const id = ctxIso.getImageData(0, 0, outW, outH);
+  const d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const luma = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+    const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+    const v = (luma > 195 && sat < 45) ? 0 : 255;
+    d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
   }
-  const ratio = totalPx > 0 ? contrastPx / totalPx : 0;
-  return ratio >= 0.04 && ratio <= 0.72;
+  ctxIso.putImageData(id, 0, 0);
+
+  const ownClean = String(ownHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  for (const buf of [c.toBuffer('image/png'), cIso.toBuffer('image/png')]) {
+    try {
+      const res = await worker.recognize(buf, {}, { blocks: true });
+      const words = extractWordsFromTesseract(res.data);
+      const joined = words.map(w => w.text).join(' ');
+      if (isTweetOrMetadataNoise(joined)) return null;
+
+      const matched = matchCompetitorHandleWords(words, sourceUsername, extraTerms);
+      if (matched.length > 0) {
+        const m = matched[0];
+        return {
+          zone: normHint.zone || 'sibling_verified_corner',
+          text: m.text,
+          score: m.score,
+          bbox: {
+            x0: Math.round(sx + m.bbox.x0 / scale),
+            y0: Math.round(sy + m.bbox.y0 / scale),
+            x1: Math.round(sx + m.bbox.x1 / scale),
+            y1: Math.round(sy + m.bbox.y1 / scale)
+          }
+        };
+      }
+
+      for (const w of words) {
+        const t = String(w.text || '').trim();
+        if (/^@[a-z0-9._]{3,28}$/i.test(t) && (w.confidence || 0) >= 58) {
+          const cleanAt = t.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (ownClean && (cleanAt === ownClean || cleanAt.includes(ownClean))) continue;
+          return {
+            zone: normHint.zone || 'sibling_verified_corner',
+            text: t,
+            score: 0.90,
+            bbox: {
+              x0: Math.round(sx + w.bbox.x0 / scale),
+              y0: Math.round(sy + w.bbox.y0 / scale),
+              x1: Math.round(sx + w.bbox.x1 / scale),
+              y1: Math.round(sy + w.bbox.y1 / scale)
+            }
+          };
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
 }
 
 /**
- * Performs complete competitor-brand erasure and native destination-brand replacement on a single carousel/photo slide.
+ * Fast local deterministic slide role classifier (offline fallback when Gemini Vision is unavailable).
+ * Distinguishes tweet/meme screenshots & full-page plain text prompts from editorial news cards.
+ */
+async function classifySlideLocally(img, W, H, worker, isCoverSlide = false) {
+  if (!worker) return isCoverSlide ? 'editorial_cover' : 'editorial_news_card';
+  const { createCanvas } = require('@napi-rs/canvas');
+
+  try {
+    // Quick top-30% + bottom-15% check for X/Twitter chrome ("<- Post", "@user · 2h", "Views", "Made with Grok")
+    const scale = Math.min(1.0, 720 / Math.max(W, 1));
+    const sw = Math.round(W * scale);
+    const sh = Math.round(H * scale);
+    const c = createCanvas(sw, sh);
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, sw, sh);
+
+    // Invert dark screens cleanly so white-on-black tweets & prompts read crisply
+    const id = ctx.getImageData(0, 0, sw, sh);
+    const d = id.data;
+    let darkPx = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const luma = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      if (luma < 50) darkPx++;
+    }
+    const isMostlyDark = darkPx / Math.max(1, sw * sh) >= 0.55;
+    if (isMostlyDark) {
+      for (let i = 0; i < d.length; i += 4) {
+        const luma = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+        const v = luma > 130 ? 0 : 255;
+        d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
+      }
+      ctx.putImageData(id, 0, 0);
+    }
+
+    const res = await worker.recognize(c.toBuffer('image/png'), {}, { blocks: true });
+    const text = String(res.data?.text || '');
+    const words = extractWordsFromTesseract(res.data);
+
+    // Tweet / X screenshot signature
+    const hasTweetHeader = /@[a-z0-9_]{2,}\s*[·•.-]\s*\d+\s*[smhd]\b/i.test(text) || /\b\d{1,2}:\d{2}\s*(?:am|pm)\b.*\bviews?\b/i.test(text);
+    const hasMemeChrome = /\b(?:made\s+with\s+grok|imgflip\.com)\b/i.test(text);
+    if (hasTweetHeader || hasMemeChrome) {
+      return 'tweet_or_meme_screenshot';
+    }
+
+    // Plain full-page text prompt / document signature (many small-font body words >= 55 words)
+    const smallBodyWords = words.filter(w => {
+      const bh = (w.bbox.y1 - w.bbox.y0) / scale;
+      return bh >= 10 && bh <= H * 0.028 && (w.confidence || 0) >= 50;
+    });
+    if (!isCoverSlide && smallBodyWords.length >= 55) {
+      return 'text_document_prompt';
+    }
+  } catch (_) {}
+
+  return isCoverSlide ? 'editorial_cover' : 'editorial_news_card';
+}
+
+/**
+ * Stage 3 (Deterministic Self-Review Visual QA):
+ * Inspects edited pixel data vs original pixel data BEFORE finalizing any slide:
+ * - Catches white-paper/card neon bleed (e.g. black text on white card accidentally tinted #CCFF00)
+ * - Catches non-cover divider bar collisions
+ * - Reports exact QA pass/fail flags so bad edits are auto-reverted before publishing!
+ */
+function reviewEditedSlideQuality(origData, editedData, W, H, themeAccent, meta = {}) {
+  const issues = [];
+  let whitePaperBleedPx = 0;
+
+  // Sample every 2nd pixel across slide to detect white-paper-turned-neon-accent bleed
+  for (let y = 0; y < H; y += 2) {
+    for (let x = 0; x < W; x += 2) {
+      const p = (y * W + x) * 4;
+      const or = origData[p], og = origData[p + 1], ob = origData[p + 2];
+      const er = editedData[p], eg = editedData[p + 1], eb = editedData[p + 2];
+      if (Math.abs(er - or) + Math.abs(eg - og) + Math.abs(eb - ob) < 45) continue;
+
+      const origLuma = or * 0.299 + og * 0.587 + ob * 0.114;
+      const origChroma = Math.max(or, og, ob) - Math.min(or, og, ob);
+      const editHsl = rgbToHsl(er, eg, eb);
+
+      // Ignore legitimate corner lockup pill area (top 9% / bottom 9% corners)
+      const inCornerMargin = (y <= H * 0.09 || y >= H * 0.90) && (x <= W * 0.35 || x >= W * 0.65);
+      if (inCornerMargin) continue;
+
+      // White/cream paper background pixel suddenly turned vivid theme accent?
+      if (origLuma >= 180 && origChroma <= 35 && editHsl.s >= 0.48 && hueDistance(editHsl.h, themeAccent.h) <= 36) {
+        // Distinguish real white-letter-on-black-card tinting from white-paper-card tinting:
+        // Check 4 cardinal neighbors 38px away in ORIGINAL image — on a white paper card, all 4 stay bright paper,
+        // whereas on bold white text over a dark news card, 38px away hits the dark backdrop!
+        let whiteNeighbors = 0;
+        for (const [dx, dy] of [[-38, 0], [38, 0], [0, -38], [0, 38]]) {
+          const nx = Math.max(0, Math.min(W - 1, x + dx));
+          const ny = Math.max(0, Math.min(H - 1, y + dy));
+          const np = (ny * W + nx) * 4;
+          const nLuma = origData[np] * 0.299 + origData[np + 1] * 0.587 + origData[np + 2] * 0.114;
+          if (nLuma >= 185) whiteNeighbors++;
+        }
+        if (whiteNeighbors === 4) whitePaperBleedPx += 4;
+      }
+    }
+  }
+
+  let shouldRevertRecolor = false;
+  let shouldRevertBrandOverlay = false;
+
+  if (whitePaperBleedPx >= 180) {
+    issues.push(`white_card_bleed(${whitePaperBleedPx}px)`);
+    shouldRevertRecolor = true;
+  }
+
+  if (meta.isCoverSlide === false && meta.drewDividerBar) {
+    issues.push('non_cover_divider_collision');
+    shouldRevertBrandOverlay = true;
+  }
+
+  return {
+    approved: issues.length === 0,
+    issues,
+    whitePaperBleedPx,
+    shouldRevertRecolor,
+    shouldRevertBrandOverlay
+  };
+}
+
+/**
+ * Performs 3-stage Analyze -> Execute -> Self-Review QA brand swap & theme recoloring on a single carousel/photo slide.
  */
 async function brandSwapSingleSlide(imagePath, options = {}) {
   const {
@@ -2192,7 +2540,11 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     worker = null,
     outputDir = null,
     extraCompetitorTerms = [],
-    siblingCornerHint = null
+    siblingCornerHint = null,
+    isCoverSlide = true,
+    slideIndex = 0,
+    totalSlides = 1,
+    useAiVision = true
   } = options;
 
   const publicDir = path.join(__dirname, '..', '..', 'public');
@@ -2213,6 +2565,11 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
   let ownsWorker = false;
   try {
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const {
+      analyzeSlideWithGeminiVision,
+      reviewEditedSlideWithGeminiVision
+    } = require('./slideVisionArchitect');
+
     if (!localWorker) {
       const Tesseract = require('tesseract.js');
       localWorker = await Tesseract.createWorker('eng');
@@ -2224,16 +2581,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     const H = img.height;
 
     const themeAccent = resolveThemeAccent(page, options.accentHex || null);
-    const hasCompetitorTarget = Boolean(sourceUsername || (options.extraCompetitorTerms && options.extraCompetitorTerms.length > 0));
-    const detections = hasCompetitorTarget
-      ? await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms)
-      : [];
-
-    const canvas = createCanvas(W, H);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0, W, H);
-
-    // Derive clean destination brand label (e.g., "CULT INFORMATION", "DAINIK NEWS 24")
+    const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
     const rawBrandLabel = (
       options.brandText ||
       page.brand_display_name ||
@@ -2241,40 +2589,96 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       (page.handle ? page.handle.replace(/^@+/, '').replace(/_/g, ' ') : 'CULT INFORMATION')
     ).trim().toUpperCase();
 
-    const fullImgData = ctx.getImageData(0, 0, W, H).data;
+    // ── STAGE 1: SMART PER-SLIDE VISUAL ANALYSIS (Gemini Vision when available + Local Vision Classifier) ──
+    let visionPlan = null;
+    if (useAiVision) {
+      visionPlan = await analyzeSlideWithGeminiVision(absPath, {
+        sourceUsername,
+        slideIndex,
+        totalSlides,
+        destinationHandle: handleLabel || '@cult_information'
+      });
+    }
 
-    // Universal graphical divider-bar fallback: if OCR missed an icon/boxed logo (or no sourceUsername was given),
-    // still catch symmetrical ──── [LOGO] ──── cover lockups automatically!
-    if (detections.length === 0) {
+    const slideRole = visionPlan?.slideRole || await classifySlideLocally(img, W, H, localWorker, isCoverSlide);
+    const mergedExtraTerms = [...extraCompetitorTerms];
+    if (visionPlan?.sourceBrandNameDetected && visionPlan.sourceBrandNameDetected.length >= 3) {
+      mergedExtraTerms.push(visionPlan.sourceBrandNameDetected);
+    }
+
+    const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, mergedExtraTerms, {
+      isCoverSlide: isCoverSlide && slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
+      ownHandle: handleLabel
+    });
+
+    // Merge tight Gemini Vision competitor mark detections (enables universal ANY-AI-page tracking!)
+    if (visionPlan && Array.isArray(visionPlan.competitorMarks)) {
+      for (const gm of visionPlan.competitorMarks) {
+        if (gm.kind === 'divider_bar_logo' && !isCoverSlide) continue;
+        if (isTweetOrMetadataNoise(gm.text)) continue;
+        const [ymin, xmin, ymax, xmax] = gm.box_1000;
+        const gBox = {
+          x0: Math.max(0, Math.round((xmin / 1000) * W)),
+          y0: Math.max(0, Math.round((ymin / 1000) * H)),
+          x1: Math.min(W - 1, Math.round((xmax / 1000) * W)),
+          y1: Math.min(H - 1, Math.round((ymax / 1000) * H))
+        };
+        const gw = gBox.x1 - gBox.x0;
+        const gh = gBox.y1 - gBox.y0;
+        if (gw < 16 || gh < 8 || gh > H * 0.10) continue;
+        const alreadyFound = detections.some(d => {
+          const ix0 = Math.max(d.bbox.x0, gBox.x0);
+          const iy0 = Math.max(d.bbox.y0, gBox.y0);
+          const ix1 = Math.min(d.bbox.x1, gBox.x1);
+          const iy1 = Math.min(d.bbox.y1, gBox.y1);
+          return ix1 > ix0 && iy1 > iy0;
+        });
+        if (!alreadyFound) {
+          detections.push({
+            zone: gm.kind === 'divider_bar_logo' ? 'vision_divider_logo' : 'vision_corner_mark',
+            text: gm.text || '[VISION_BRAND]',
+            score: 0.94,
+            bbox: gBox
+          });
+        }
+      }
+    }
+
+    const canvas = createCanvas(W, H);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, W, H);
+    const origImgDataCopy = new Uint8ClampedArray(ctx.getImageData(0, 0, W, H).data);
+    const fullImgData = origImgDataCopy;
+
+    // Cover-Slide ONLY graphical divider-bar fallback (NEVER runs on inner/last slides, tweets, or text documents!)
+    if (
+      detections.length === 0 &&
+      isCoverSlide &&
+      slideRole !== 'tweet_or_meme_screenshot' &&
+      slideRole !== 'text_document_prompt'
+    ) {
       const dividerRows = findHorizontalDividerCandidateRows(img);
       const geomLockup = detectStandaloneDividerBarLockup(fullImgData, W, H, dividerRows);
       if (geomLockup) detections.push(geomLockup);
     }
 
-    // Sibling Carousel Corner Memory fallback: if OCR missed a corner watermark on 1 noisy slide while
-    // sibling slides in the exact same carousel consistently have a corner watermark there, verify activity & swap!
+    // Safe 4x High-Zoom OCR Sibling Corner Verification (NEVER blindly overwrites tweet timestamps!)
     const hasDetectedCorner = detections.some(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.85);
-    if (!hasDetectedCorner && siblingCornerHint && hasCornerWatermarkActivity(fullImgData, W, H, siblingCornerHint)) {
-      detections.push({
-        zone: siblingCornerHint.zone || 'sibling_corner_hint',
-        text: '[SIBLING_CORNER_BRAND]',
-        score: 0.88,
-        bbox: {
-          x0: Math.round(siblingCornerHint.nx0 * W),
-          y0: Math.round(siblingCornerHint.ny0 * H),
-          x1: Math.round(siblingCornerHint.nx1 * W),
-          y1: Math.round(siblingCornerHint.ny1 * H)
-        }
-      });
+    if (!hasDetectedCorner && siblingCornerHint && slideRole !== 'tweet_or_meme_screenshot') {
+      const verifiedSibling = await verifySiblingCornerByHighZoomOcr(
+        img, W, H, siblingCornerHint, sourceUsername, mergedExtraTerms, localWorker, handleLabel
+      );
+      if (verifiedSibling) detections.push(verifiedSibling);
     }
 
     // Merge stacked/adjacent corner detections (e.g. "Evolving" + "@evolving.ai") into ONE clean profile-header cluster
     const mergedDetections = mergeCornerHeaderDetections(detections, W, H);
-    const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
 
     let detectedDividerInfo = null;
     let detectedHeadlineAnchorY = null;
+    let drewDividerBar = false;
 
+    // ── STAGE 2: SURGICAL BRAND ERASURE & REPLACEMENT ──
     for (const det of mergedDetections) {
       const box = det.bbox;
       const boxW = Math.max(20, box.x1 - box.x0);
@@ -2283,22 +2687,19 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       const centerY = (box.y0 + box.y1) / 2;
       const uiScale = Math.max(0.75, W / 1080);
 
-      // Fast path for Corner Profile Headers / Watermarks (top-left, top-right, bottom-left, bottom-right):
-      // - Erases competitor wordmark + trailing edge letters ("Y") + circular avatars seamlessly
-      // - ALWAYS stamps Brand Name + Instagram Handle (@cult_information) underneath in signature theme accent!
       if (det.isCornerCluster) {
         const haloCheck = sampleHaloStats(fullImgData, W, H, box.x0, box.y0, box.x1, box.y1);
         const shouldExpandForAvatar = Boolean(det.isProfileHeader || haloCheck.isSolid);
         const baseBounds = shouldExpandForAvatar
           ? expandCornerHeaderBounds(fullImgData, W, H, box, uiScale)
           : {
-              x0: Math.max(0, box.x0 - Math.round(14 * uiScale)),
-              y0: Math.max(0, box.y0 - Math.round(8 * uiScale)),
-              x1: Math.min(W - 1, box.x1 + Math.round(14 * uiScale)),
-              y1: Math.min(H - 1, box.y1 + Math.round(8 * uiScale)),
+              x0: Math.max(0, box.x0 - Math.round(8 * uiScale)),
+              y0: Math.max(0, box.y0 - Math.round(6 * uiScale)),
+              x1: Math.min(W - 1, box.x1 + Math.round(8 * uiScale)),
+              y1: Math.min(H - 1, box.y1 + Math.round(6 * uiScale)),
               expandedByAvatar: false
             };
-        const expanded = extendCornerTailBounds(baseBounds, box, W, H, uiScale);
+        const expanded = extendCornerTailBounds(baseBounds, box, W, H, uiScale, fullImgData);
 
         let meanLuma = haloCheck.luma;
         if (shouldExpandForAvatar) {
@@ -2324,24 +2725,23 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
         continue;
       }
 
-      // Check for flanking horizontal divider bar (e.g. ────── TECHNOLOGY ────── or ────── EVOLVING [AI] ──────)
-      const divider = detectDividerBarAroundBox(fullImgData, W, H, box);
+      // Check for flanking horizontal divider bar (ONLY allowed on cover slides!)
+      const divider = isCoverSlide ? detectDividerBarAroundBox(fullImgData, W, H, box) : { found: false };
       det.hasDivider = Boolean(divider.found);
-      if (divider.found && !detectedDividerInfo) {
-        detectedDividerInfo = divider;
+      if (divider.found) {
+        drewDividerBar = true;
+        if (!detectedDividerInfo) detectedDividerInfo = divider;
       } else if (
         !detectedHeadlineAnchorY &&
         Math.abs(centerX - W / 2) < W * 0.16 &&
         box.y1 > H * 0.36 &&
         box.y1 < H * 0.86
       ) {
-        // Centered brand wordmark sitting above an editorial outro/cover headline block (e.g. Slide 5)
         detectedHeadlineAnchorY = box.y1;
       }
 
-      // Erase competitor wordmark + any adjacent boxed badge/icon cleanly across the entire divider center gap!
-      const padX = Math.max(Math.round(10 * uiScale), Math.round(boxH * 0.45));
-      const padY = Math.max(Math.round(8 * uiScale), Math.round(boxH * 0.42));
+      const padX = Math.max(Math.round(8 * uiScale), Math.round(boxH * 0.35));
+      const padY = Math.max(Math.round(6 * uiScale), Math.round(boxH * 0.35));
 
       let eraseX0 = box.x0 - padX;
       let eraseX1 = box.x1 + padX;
@@ -2351,7 +2751,6 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       if (divider.found) {
         const lineEraseHalfH = Math.max(5, Math.round(6 * uiScale));
         eraseRegionCleanly(ctx, W, H, divider.lineLeftX - Math.round(6 * uiScale), divider.lineY - lineEraseHalfH, divider.lineRightX + Math.round(6 * uiScale), divider.lineY + lineEraseHalfH);
-        // Span strictly the tight horizontal center gap around divider.lineY (never stretches into upper photo or lower headline!)
         const tightHalfH = Math.round(16 * uiScale);
         eraseY0 = divider.lineY - tightHalfH;
         eraseY1 = divider.lineY + tightHalfH;
@@ -2362,11 +2761,8 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       }
       const bgStats = eraseRegionCleanly(ctx, W, H, eraseX0, eraseY0, eraseX1, eraseY1);
 
-      // Auto-contrast color (pure white on dark/photo backgrounds, deep charcoal on light backgrounds)
       const isDarkBg = bgStats.luma < 145;
       const textColor = isDarkBg ? '#FFFFFF' : '#111111';
-
-      // Match original logo optical height cleanly (clamped cleanly on divider bars so loose OCR heights never bloat the label)
       const fontSize = divider.found
         ? Math.round(24 * uiScale)
         : Math.max(Math.round(18 * uiScale), Math.min(Math.round(32 * uiScale), Math.round(boxH * 1.15)));
@@ -2384,12 +2780,9 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       }
 
       if (divider.found) {
-        // Cover-Slide Divider-Bar Style: ────── OUR BRAND ────── (flanking bars tinted in our page's theme color!)
         const anchorX = Math.round(W / 2);
         const anchorY = divider.lineY;
         const measured = drawTrackedText(ctx, rawBrandLabel, anchorX, anchorY, tracking, 'center');
-
-        // Redraw crisp flanking horizontal divider lines tailored cleanly to OUR brand width in theme accent color
         const barGap = Math.round(22 * uiScale);
         const leftEnd = Math.round(measured.leftX - barGap);
         const rightStart = Math.round(measured.rightX + barGap);
@@ -2411,15 +2804,12 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
           ctx.stroke();
         }
       } else if (centerX > W * 0.65) {
-        // Top-Right / Bottom-Right Corner Watermark Style (right-aligned cleanly to original right edge)
         const rightAnchor = Math.min(W - Math.round(18 * uiScale), Math.max(box.x1, Math.round(W * 0.97)));
         drawTrackedText(ctx, rawBrandLabel, rightAnchor, centerY, tracking, 'right');
       } else if (centerX < W * 0.35) {
-        // Top-Left / Bottom-Left Corner Watermark Style (left-aligned cleanly to original left edge)
         const leftAnchor = Math.max(Math.round(18 * uiScale), box.x0);
         drawTrackedText(ctx, rawBrandLabel, leftAnchor, centerY, tracking, 'left');
       } else {
-        // Centered Brand Wordmark (e.g. Outro slide centered above CTA copy)
         const centeredX = Math.abs(centerX - W / 2) < W * 0.10 ? Math.round(W / 2) : Math.round(centerX);
         drawTrackedText(ctx, rawBrandLabel, centeredX, centerY, tracking, 'center');
       }
@@ -2427,22 +2817,63 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       ctx.restore();
     }
 
-    // Universal Theme Color Harmonizer:
-    // Automatically transforms competitor headline highlight colors (e.g. @technology blue, @pubity gold, @wealth green)
-    // into our destination page's signature theme color (e.g. Cult Electric Lime #CCFF00) on ANY editorial cover/photo post!
+    // Snapshot pre-recolor canvas so Stage 3 QA can cleanly revert ONLY recoloring if any bleed is ever caught!
+    const preRecolorSnapshot = ctx.getImageData(0, 0, W, H);
+
+    // Universal Theme Color Harmonizer (respects slideRole & Gemini Vision highlightKeywords!)
     let themeRecolor = { recolored: false, mode: 'disabled' };
-    if (options.recolorHeadlineAccent !== false) {
+    const allowRecolor = options.recolorHeadlineAccent !== false &&
+      slideRole !== 'tweet_or_meme_screenshot' &&
+      slideRole !== 'text_document_prompt';
+
+    if (allowRecolor) {
       themeRecolor = await recolorEditorialHeadlineTheme(ctx, img, W, H, {
         dividerInfo: detectedDividerInfo,
         headlineAnchorY: detectedHeadlineAnchorY,
         worker: localWorker,
         page,
-        themeAccent
+        themeAccent,
+        slideRole,
+        preferredKeywords: visionPlan?.highlightKeywords || []
       });
     }
 
+    // ── STAGE 3: SELF-REVIEW VISUAL QA & AUTO-CORRECTION BEFORE FINALIZING ──
+    let qaReport = { approved: true, issues: [], slideRole, aiReviewed: false };
+    if (detections.length > 0 || themeRecolor.recolored) {
+      const editedData = ctx.getImageData(0, 0, W, H).data;
+      const localQa = reviewEditedSlideQuality(origImgDataCopy, editedData, W, H, themeAccent, {
+        isCoverSlide,
+        drewDividerBar,
+        slideRole
+      });
+      qaReport = { ...qaReport, ...localQa };
+
+      if (localQa.shouldRevertRecolor && themeRecolor.recolored) {
+        console.log(`[Carousel QA] 🛡️ Slide ${slideIndex + 1}: Reverted unsafe recolor (${localQa.issues.join(', ')})`);
+        ctx.putImageData(preRecolorSnapshot, 0, 0);
+        themeRecolor = { recolored: false, mode: 'reverted_by_qa', qaIssues: localQa.issues };
+      }
+      if (localQa.shouldRevertBrandOverlay) {
+        console.log(`[Carousel QA] 🛡️ Slide ${slideIndex + 1}: Reverted unsafe overlay (${localQa.issues.join(', ')})`);
+        ctx.drawImage(img, 0, 0, W, H);
+        detections.length = 0;
+        themeRecolor = { recolored: false, mode: 'reverted_by_qa' };
+      }
+    }
+
     if (detections.length === 0 && !themeRecolor.recolored) {
-      return { swapped: false, outputPath: absPath, detections: [], themeRecolor };
+      return {
+        swapped: false,
+        outputPath: absPath,
+        dimensions: { width: W, height: H },
+        slideRole,
+        sourceBrandDetected: visionPlan?.sourceBrandNameDetected || '',
+        topicSummary: visionPlan?.topicSummary || '',
+        qaReport,
+        detections: [],
+        themeRecolor
+      };
     }
 
     const dir = outputDir || path.dirname(absPath);
@@ -2452,10 +2883,50 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     const outPath = path.join(dir, `${base}_${slugTag}_branded.jpg`);
     fs.writeFileSync(outPath, canvas.toBuffer('image/jpeg', 93));
 
+    // Optional Gemini Vision Side-by-Side Self-Review QA when GEMINI_API_KEY is live
+    if (useAiVision) {
+      const aiQa = await reviewEditedSlideWithGeminiVision(absPath, outPath, {
+        sourceUsername,
+        destinationHandle: handleLabel || '@cult_information',
+        themeHex: themeAccent.hex,
+        slideRole
+      });
+      if (aiQa) {
+        qaReport.aiReviewed = true;
+        qaReport.approved = aiQa.approved;
+        if (aiQa.issues.length > 0) qaReport.issues.push(...aiQa.issues);
+        qaReport.aiReason = aiQa.reason;
+
+        if (!aiQa.approved && (aiQa.shouldRevertBrandOverlay || aiQa.shouldRevertRecolor)) {
+          if (aiQa.shouldRevertBrandOverlay) {
+            console.log(`[Carousel QA] 🤖 AI Reviewer reverted bad brand overlay on Slide ${slideIndex + 1}: ${aiQa.reason}`);
+            return {
+              swapped: false,
+              outputPath: absPath,
+              dimensions: { width: W, height: H },
+              slideRole,
+              qaReport,
+              detections: [],
+              themeRecolor: { recolored: false, mode: 'reverted_by_ai_qa' }
+            };
+          } else if (aiQa.shouldRevertRecolor && themeRecolor.recolored) {
+            console.log(`[Carousel QA] 🤖 AI Reviewer reverted bad recolor on Slide ${slideIndex + 1}: ${aiQa.reason}`);
+            ctx.putImageData(preRecolorSnapshot, 0, 0);
+            fs.writeFileSync(outPath, canvas.toBuffer('image/jpeg', 93));
+            themeRecolor = { recolored: false, mode: 'reverted_by_ai_qa' };
+          }
+        }
+      }
+    }
+
     return {
       swapped: true,
       outputPath: outPath,
       dimensions: { width: W, height: H },
+      slideRole,
+      sourceBrandDetected: visionPlan?.sourceBrandNameDetected || '',
+      topicSummary: visionPlan?.topicSummary || '',
+      qaReport,
       themeAccent: themeAccent.hex,
       themeRecolor,
       detections: detections.map(d => ({ zone: d.zone, matchedText: d.text, score: +d.score.toFixed(2), hasDivider: Boolean(d.hasDivider), bbox: d.bbox }))
@@ -2731,10 +3202,11 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
       } catch (_) {}
     }
 
-    const hasTarget = Boolean(sourceUsername || extraCompetitorTerms.length > 0);
-    const detections = hasTarget
-      ? await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms)
-      : [];
+    const handleLabelForScan = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
+    const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, extraCompetitorTerms, {
+      isCoverSlide,
+      ownHandle: handleLabelForScan
+    });
 
     // Also check symmetrical divider-bar cover lockups on video cover slides (e.g. ──── EVOLVING [AI] ──── / ──── TECHNOLOGY ────)
     if (detections.length === 0 && isCoverSlide) {
@@ -2744,33 +3216,29 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     }
 
     const cornerDets = detections.filter(d => d.bbox.y1 <= H * 0.16 || d.bbox.y0 >= H * 0.86);
-    if (cornerDets.length === 0 && siblingCornerHint && hasCornerWatermarkActivity(srcData, W, H, siblingCornerHint)) {
-      const hintDet = {
-        zone: siblingCornerHint.zone || 'sibling_corner_hint',
-        text: '[SIBLING_CORNER_BRAND]',
-        score: 0.88,
-        bbox: {
-          x0: Math.round(siblingCornerHint.nx0 * W),
-          y0: Math.round(siblingCornerHint.ny0 * H),
-          x1: Math.round(siblingCornerHint.nx1 * W),
-          y1: Math.round(siblingCornerHint.ny1 * H)
-        }
-      };
-      cornerDets.push(hintDet);
-      detections.push(hintDet);
+    if (cornerDets.length === 0 && siblingCornerHint) {
+      const verifiedSibling = await verifySiblingCornerByHighZoomOcr(
+        img, W, H, siblingCornerHint, sourceUsername, extraCompetitorTerms, localWorker, handleLabelForScan
+      );
+      if (verifiedSibling) {
+        cornerDets.push(verifiedSibling);
+        detections.push(verifiedSibling);
+      }
     }
     const midDets = detections.filter(d => d.bbox.y1 > H * 0.16 && d.bbox.y0 < H * 0.86);
 
-    // Check if any mid-slide detection sits on an editorial cover divider bar
+    // Check if any mid-slide detection sits on an editorial cover divider bar (ONLY on cover slides!)
     let coverDivider = null;
     let coverDividerDet = null;
-    for (const md of midDets) {
-      const div = detectDividerBarAroundBox(srcData, W, H, md.bbox);
-      if (div.found) {
-        coverDivider = div;
-        coverDividerDet = md;
-        md.hasDivider = true;
-        break;
+    if (isCoverSlide) {
+      for (const md of midDets) {
+        const div = detectDividerBarAroundBox(srcData, W, H, md.bbox);
+        if (div.found) {
+          coverDivider = div;
+          coverDividerDet = md;
+          md.hasDivider = true;
+          break;
+        }
       }
     }
 
@@ -2935,13 +3403,13 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         const baseBounds = shouldExpand
           ? expandCornerHeaderBounds(srcData, W, H, mc.bbox, uiScale)
           : {
-              x0: Math.max(0, mc.bbox.x0 - Math.round(14 * uiScale)),
-              y0: Math.max(0, mc.bbox.y0 - Math.round(8 * uiScale)),
-              x1: Math.min(W - 1, mc.bbox.x1 + Math.round(14 * uiScale)),
-              y1: Math.min(H - 1, mc.bbox.y1 + Math.round(8 * uiScale)),
+              x0: Math.max(0, mc.bbox.x0 - Math.round(8 * uiScale)),
+              y0: Math.max(0, mc.bbox.y0 - Math.round(6 * uiScale)),
+              x1: Math.min(W - 1, mc.bbox.x1 + Math.round(8 * uiScale)),
+              y1: Math.min(H - 1, mc.bbox.y1 + Math.round(6 * uiScale)),
               expandedByAvatar: false
             };
-        const expanded = extendCornerTailBounds(baseBounds, mc.bbox, W, H, uiScale);
+        const expanded = extendCornerTailBounds(baseBounds, mc.bbox, W, H, uiScale, srcData);
         const erased = buildSeamlessCornerErasePatch(srcData, W, H, expanded, uiScale);
         pctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
 
@@ -3024,7 +3492,11 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     outputDir = null,
     brandText = null,
     dropPromoOutros = true,
-    maxSlides = 10
+    maxSlides = 10,
+    appendBrandedClosingSlide = false,
+    topicHeadline = '',
+    rawCaption = '',
+    useAiVision = true
   } = options;
   const themeAccent = resolveThemeAccent(page, options.accentHex || null);
 
@@ -3034,12 +3506,15 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
   const droppedPromoSlides = [];
   let swappedCount = 0;
   let recoloredCount = 0;
+  let closingSlidePath = null;
 
   try {
     const Tesseract = require('tesseract.js');
+    const { createBrandedClosingSlide, analyzeSlideWithGeminiVision } = require('./slideVisionArchitect');
     worker = await Tesseract.createWorker('eng');
 
     // Step 1: Universal Trailing Promo/Outro Slide Filter (walks backward from last slide, NEVER drops Slide 1!)
+    // Uses BOTH fast OCR promo scoring AND Gemini Vision semantic outro detection when available!
     let activePaths = [...mediaPaths];
     if (dropPromoOutros && activePaths.length >= 2) {
       while (activePaths.length >= 2) {
@@ -3050,13 +3525,27 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
           worker,
           extraCompetitorTerms: options.extraCompetitorTerms || []
         });
-        if (promoChk.isPromoOutro) {
-          console.log(`[Carousel Brand Swapper] 🚫 Slide ${lastIdx + 1}/${mediaPaths.length} DROPPED — Competitor Promo/Outro detected (score=${promoChk.score}: ${promoChk.reasons.join(', ')})`);
+        let isPromo = promoChk.isPromoOutro;
+        let reasons = [...(promoChk.reasons || [])];
+        if (!isPromo && useAiVision && !/\.(mp4|mov|webm|mkv)$/i.test(String(lastPath || ''))) {
+          const vPromo = await analyzeSlideWithGeminiVision(lastPath, {
+            sourceUsername,
+            slideIndex: lastIdx,
+            totalSlides: mediaPaths.length,
+            destinationHandle: page.handle || '@cult_information'
+          });
+          if (vPromo && vPromo.isPromoOutro) {
+            isPromo = true;
+            reasons.push(`gemini_vision_outro(${vPromo.promoReason || 'promo'})`);
+          }
+        }
+        if (isPromo) {
+          console.log(`[Carousel Brand Swapper] 🚫 Slide ${lastIdx + 1}/${mediaPaths.length} DROPPED — Competitor Promo/Outro detected (score=${promoChk.score}: ${reasons.join(', ')})`);
           droppedPromoSlides.push({
             slideIndex: lastIdx + 1,
             originalPath: lastPath,
             score: promoChk.score,
-            reasons: promoChk.reasons,
+            reasons,
             ocrSnippet: promoChk.ocrSnippet
           });
           activePaths.pop();
@@ -3066,15 +3555,23 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
       }
     }
 
-    // Respect Instagram's 10-item carousel publishing cap so we don't waste compute on slides 11..18
-    if (typeof maxSlides === 'number' && maxSlides > 0 && activePaths.length > maxSlides) {
-      console.log(`[Carousel Brand Swapper] ✂️ Capping carousel to first ${maxSlides} publishable slides (from ${activePaths.length} content slides).`);
-      activePaths = activePaths.slice(0, maxSlides);
+    // Reserve 1 slot inside Instagram's 10-item carousel limit when appending our studio-designed Closing Outro Slide
+    const reserveForClosing = Boolean(appendBrandedClosingSlide && mediaPaths.length >= 2);
+    const contentCap = (typeof maxSlides === 'number' && maxSlides > 0)
+      ? (reserveForClosing ? Math.max(1, maxSlides - 1) : maxSlides)
+      : activePaths.length;
+    if (activePaths.length > contentCap) {
+      console.log(`[Carousel Brand Swapper] ✂️ Capping carousel content to first ${contentCap} slide(s) (from ${activePaths.length}${reserveForClosing ? ', reserving final slot for branded closing slide' : ''}).`);
+      activePaths = activePaths.slice(0, contentCap);
     }
 
-    console.log(`[Carousel Brand Swapper] 🔍 Scanning ${activePaths.length} slide(s)${sourceUsername ? ` from @${sourceUsername}` : ''} -> Rebranding for ${page.name || page.handle || 'Destination Page'} (Theme Accent: ${themeAccent.hex})...`);
+    console.log(`[Carousel Brand Swapper] 🔍 Analyzing & Rebranding ${activePaths.length} slide(s) one-by-one${sourceUsername ? ` from @${sourceUsername}` : ''} -> ${page.name || page.handle || 'Destination Page'} (Theme Accent: ${themeAccent.hex})...`);
 
     const observedCorners = [];
+    const discoveredTermsSet = new Set(options.extraCompetitorTerms || []);
+    let carouselTopicSummary = '';
+    let referenceDims = { width: 1080, height: 1350 };
+
     const buildConsensusCornerHint = () => {
       if (observedCorners.length < 2) return null;
       const byCorner = new Map();
@@ -3103,8 +3600,20 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     const recordCornerObservations = (res) => {
       const W = res?.dimensions?.width;
       const H = res?.dimensions?.height;
+      if (W && H && referenceDims.width === 1080 && referenceDims.height === 1350) {
+        referenceDims = { width: W, height: H };
+      }
+      if (res?.sourceBrandDetected && res.sourceBrandDetected.length >= 3) {
+        discoveredTermsSet.add(res.sourceBrandDetected);
+      }
+      if (!carouselTopicSummary && res?.topicSummary) {
+        carouselTopicSummary = res.topicSummary;
+      }
       if (!W || !H || !Array.isArray(res.detections)) return;
       for (const d of res.detections) {
+        if (d.matchedText && /^@[a-z0-9._]{3,28}$/i.test(d.matchedText)) {
+          discoveredTermsSet.add(d.matchedText.replace(/^@+/, ''));
+        }
         if (!d.bbox || d.hasDivider || d.matchedText === '[SIBLING_CORNER_BRAND]') continue;
         const isTop = d.bbox.y1 <= H * 0.16;
         const isBot = d.bbox.y0 >= H * 0.85;
@@ -3126,6 +3635,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
       const slidePath = activePaths[i];
       const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
       const siblingCornerHint = buildConsensusCornerHint();
+      const dynamicExtraTerms = Array.from(discoveredTermsSet);
 
       const res = isVidSlide
         ? await brandSwapVideoSlide(slidePath, {
@@ -3137,7 +3647,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             isCoverSlide: i === 0,
             accentHex: options.accentHex || null,
             recolorHeadlineAccent: options.recolorHeadlineAccent,
-            extraCompetitorTerms: options.extraCompetitorTerms || [],
+            extraCompetitorTerms: dynamicExtraTerms,
             siblingCornerHint
           })
         : await brandSwapSingleSlide(slidePath, {
@@ -3146,35 +3656,44 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             worker,
             outputDir,
             brandText,
+            isCoverSlide: i === 0,
+            slideIndex: i,
+            totalSlides: activePaths.length,
+            useAiVision,
             accentHex: options.accentHex || null,
             recolorHeadlineAccent: options.recolorHeadlineAccent,
-            extraCompetitorTerms: options.extraCompetitorTerms || [],
+            extraCompetitorTerms: dynamicExtraTerms,
             siblingCornerHint
           });
 
       recordCornerObservations(res);
 
+      const qaTag = res.qaReport
+        ? ` | QA=${res.qaReport.approved ? 'PASS' : `FIXED(${(res.qaReport.issues || []).join(',')})`}${res.qaReport.aiReviewed ? '+AI' : ''}`
+        : '';
       if (res.swapped) {
         swappedCount++;
         const recolorTag = res.themeRecolor?.recolored
           ? ` + Headline themed ${res.themeRecolor.sourceHue !== null ? `${res.themeRecolor.sourceHue}°` : 'white'} -> ${res.themeRecolor.targetHex} (${res.themeRecolor.mode})`
           : '';
         if (res.themeRecolor?.recolored) recoloredCount++;
-        console.log(`[Carousel Brand Swapper] ✅ Slide ${i + 1}/${activePaths.length}: Replaced ${res.detections.length} competitor mark(s) [${res.detections.map(d => `${d.matchedText}@${d.zone}`).join(', ')}]${recolorTag}`);
+        console.log(`[Carousel Brand Swapper] ✅ Slide ${i + 1}/${activePaths.length} [${res.slideRole || 'slide'}]: Replaced ${res.detections.length} mark(s) [${res.detections.map(d => `${d.matchedText}@${d.zone}`).join(', ')}]${recolorTag}${qaTag}`);
       } else {
-        console.log(`[Carousel Brand Swapper] ℹ️ Slide ${i + 1}/${activePaths.length}: Clean slide (no competitor mark or colored headline found).`);
+        console.log(`[Carousel Brand Swapper] ℹ️ Slide ${i + 1}/${activePaths.length} [${res.slideRole || 'slide'}]: Preserved clean slide${qaTag}`);
       }
 
       updatedPaths.push(res.outputPath || slidePath);
       slideReports.push({ slideIndex: i + 1, ...res });
     }
 
-    // Backfill pass: if early slides (e.g. Slide 1 or 2) missed a corner watermark before sibling consensus formed,
-    // re-check ONLY those missed non-divider slides using the confirmed carousel corner hint!
+    // Safe High-Zoom Backfill Pass: ONLY re-checks early slides that missed a corner mark before sibling consensus formed
+    // (uses strict 4x OCR verification — NEVER touches tweets or timestamps!)
     const finalCornerHint = buildConsensusCornerHint();
     if (finalCornerHint) {
+      const dynamicExtraTerms = Array.from(discoveredTermsSet);
       for (let i = 0; i < activePaths.length; i++) {
         const rep = slideReports[i];
+        if (rep?.slideRole === 'tweet_or_meme_screenshot') continue;
         const hasAnyBrandDet = Array.isArray(rep?.detections) && rep.detections.length > 0;
         if (hasAnyBrandDet) continue;
         const slidePath = activePaths[i];
@@ -3189,7 +3708,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
               isCoverSlide: i === 0,
               accentHex: options.accentHex || null,
               recolorHeadlineAccent: options.recolorHeadlineAccent,
-              extraCompetitorTerms: options.extraCompetitorTerms || [],
+              extraCompetitorTerms: dynamicExtraTerms,
               siblingCornerHint: finalCornerHint
             })
           : await brandSwapSingleSlide(slidePath, {
@@ -3198,9 +3717,13 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
               worker,
               outputDir,
               brandText,
+              isCoverSlide: i === 0,
+              slideIndex: i,
+              totalSlides: activePaths.length,
+              useAiVision: false,
               accentHex: options.accentHex || null,
               recolorHeadlineAccent: options.recolorHeadlineAccent,
-              extraCompetitorTerms: options.extraCompetitorTerms || [],
+              extraCompetitorTerms: dynamicExtraTerms,
               siblingCornerHint: finalCornerHint
             });
         if (retryRes.swapped && retryRes.detections.length > 0) {
@@ -3208,8 +3731,39 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
           if (!rep.themeRecolor?.recolored && retryRes.themeRecolor?.recolored) recoloredCount++;
           updatedPaths[i] = retryRes.outputPath || slidePath;
           slideReports[i] = { slideIndex: i + 1, ...retryRes };
-          console.log(`[Carousel Brand Swapper] 🔁 Slide ${i + 1}/${activePaths.length}: Backfilled missed corner mark via sibling carousel memory!`);
+          console.log(`[Carousel Brand Swapper] 🔁 Slide ${i + 1}/${activePaths.length}: Verified & swapped corner mark on high-zoom retry!`);
         }
+      }
+    }
+
+    // Step 4: Clean Organized Closing Slide (Topic-Aware Cult Information Final Slide!)
+    if (reserveForClosing && updatedPaths.length >= 1) {
+      try {
+        const closing = await createBrandedClosingSlide({
+          page,
+          themeAccent,
+          width: referenceDims.width,
+          height: referenceDims.height,
+          outputDir: outputDir || path.dirname(updatedPaths[0]),
+          topicHeadline,
+          topicSummary: carouselTopicSummary,
+          rawCaption
+        });
+        if (closing && closing.outputPath && fs.existsSync(closing.outputPath)) {
+          closingSlidePath = closing.outputPath;
+          updatedPaths.push(closing.outputPath);
+          slideReports.push({
+            slideIndex: updatedPaths.length,
+            swapped: true,
+            isClosingOutro: true,
+            outputPath: closing.outputPath,
+            headline: closing.headline,
+            dimensions: closing.dimensions
+          });
+          console.log(`[Carousel Brand Swapper] 🎬 Generated organized topic-aware closing slide (${closing.dimensions.width}x${closing.dimensions.height}): "${closing.headline}"`);
+        }
+      } catch (closeErr) {
+        console.warn(`[Carousel Brand Swapper] Closing slide notice: ${closeErr.message}`);
       }
     }
   } catch (err) {
@@ -3226,6 +3780,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     swappedCount,
     recoloredCount,
     droppedPromoSlides,
+    closingSlidePath,
     themeAccent: themeAccent.hex,
     slideReports
   };
@@ -3242,6 +3797,8 @@ module.exports = {
   resolveThemeAccent,
   recolorEditorialHeadlineTheme,
   selectEditorialPowerWords,
+  reviewEditedSlideQuality,
+  isTweetOrMetadataNoise,
   rgbToHsl,
   hslToRgb
 };

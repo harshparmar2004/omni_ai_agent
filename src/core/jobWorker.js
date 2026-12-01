@@ -513,7 +513,10 @@ class JobWorkerPool {
             updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
             const swapRes = await brandSwapCarouselSlides(carouselPaths, {
               sourceUsername: sourceUploader || '',
-              page
+              page,
+              appendBrandedClosingSlide: true,
+              topicHeadline: hookHeadline || '',
+              rawCaption: rawCaption || finalCaption || ''
             });
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths.length > 0) {
               carouselPaths = swapRes.mediaPaths;

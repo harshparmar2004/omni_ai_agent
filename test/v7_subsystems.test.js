@@ -1125,6 +1125,78 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
         if (hsl.s > 0.65 && hsl.l > 0.30 && hsl.h >= 55 && hsl.h <= 95) cornerLimeHandlePx++;
       }
       assert.ok(cornerLimeHandlePx >= 40, `Top-right corner MUST render #CCFF00 @cult_information handle below brand name (found ${cornerLimeHandlePx} lime px)`);
+
+      // Universal ANY-AI-page (@theaireport with empty sourceUsername) + Tweet White-Card Guard + Meme Non-Cover Guard + Organized Closing Slide!
+      const cAnyAi = createCanvas(1080, 1350);
+      const anyCtx = cAnyAi.getContext('2d');
+      anyCtx.fillStyle = '#243B55';
+      anyCtx.fillRect(0, 0, 1080, 920);
+      anyCtx.fillStyle = '#FFFFFF';
+      anyCtx.font = '700 24px Arial';
+      anyCtx.textAlign = 'right';
+      anyCtx.fillText('@theaireport', 1052, 48);
+      anyCtx.fillStyle = '#06070A';
+      anyCtx.fillRect(0, 920, 1080, 430);
+      anyCtx.fillStyle = '#FFFFFF';
+      anyCtx.font = '900 54px Arial';
+      anyCtx.textAlign = 'center';
+      anyCtx.fillText('OPENAI JUST RELEASED A NEW', 540, 1020);
+      anyCtx.fillText('AUTONOMOUS CODING AGENT', 540, 1095);
+      anyCtx.fillText('FOR $20 PER MONTH', 540, 1170);
+      const anyAiPath = path.join(tmpDir, 'slide_any_ai_page.jpg');
+      fs.writeFileSync(anyAiPath, cAnyAi.toBuffer('image/jpeg', 93));
+
+      // Tweet with cream white card + bottom timestamp (must NOT tint white paper or overwrite timestamp!)
+      const cTw = createCanvas(1080, 1350);
+      const twCtx = cTw.getContext('2d');
+      twCtx.fillStyle = '#000000';
+      twCtx.fillRect(0, 0, 1080, 1350);
+      twCtx.fillStyle = '#FFFFFF';
+      twCtx.font = '700 28px Arial';
+      twCtx.fillText('Dario Amodei', 120, 115);
+      twCtx.fillStyle = '#888888';
+      twCtx.font = '500 24px Arial';
+      twCtx.fillText('@DarioAmodei · 2h', 120, 150);
+      twCtx.fillStyle = '#F5F4EF';
+      twCtx.fillRect(40, 680, 1000, 500);
+      twCtx.fillStyle = '#181818';
+      twCtx.font = '700 84px Georgia, serif';
+      twCtx.fillText('the Frontier,', 95, 1020);
+      twCtx.fillText('Part 2', 95, 1120);
+      twCtx.fillStyle = '#888888';
+      twCtx.font = '500 26px Arial';
+      twCtx.fillText('3:01 PM · Nov 28, 2026 · 1.6M Views', 40, 1295);
+      const twPath = path.join(tmpDir, 'slide_tweet_white_card.jpg');
+      fs.writeFileSync(twPath, cTw.toBuffer('image/jpeg', 93));
+
+      // Last meme slide ("FROM MAKING DANGEROUS AI" — must NOT get fake divider bar!)
+      const cMeme = createCanvas(1080, 1350);
+      const mmCtx = cMeme.getContext('2d');
+      mmCtx.fillStyle = '#000000';
+      mmCtx.fillRect(0, 0, 1080, 1350);
+      mmCtx.fillStyle = '#2B2B2B';
+      mmCtx.fillRect(150, 240, 840, 840);
+      mmCtx.fillStyle = '#FFFFFF';
+      mmCtx.font = '900 72px Arial';
+      mmCtx.textAlign = 'center';
+      mmCtx.fillText('FROM MAKING DANGEROUS AI', 570, 1030);
+      const mmPath = path.join(tmpDir, 'slide_meme_last.jpg');
+      fs.writeFileSync(mmPath, cMeme.toBuffer('image/jpeg', 93));
+
+      const aiCarRes = await brandSwapCarouselSlides([anyAiPath, twPath, mmPath], {
+        sourceUsername: '',
+        page: cultPage,
+        outputDir: path.join(tmpDir, 'any_ai_out'),
+        appendBrandedClosingSlide: true,
+        topicHeadline: 'Anthropic CEO Dario Amodei warns governments must slow down AI',
+        useAiVision: false
+      });
+      assert.strictEqual(aiCarRes.mediaPaths.length, 4, '3 content slides + 1 organized Cult Information closing slide = 4 slides');
+      assert.strictEqual(aiCarRes.slideReports[0].swapped, true, 'Unknown AI page @theaireport must be auto-tracked & swapped');
+      assert.strictEqual(aiCarRes.slideReports[0].themeRecolor.recolored, true, 'All-white dark-card headline on Slide 1 must be highlighted in #CCFF00');
+      assert.strictEqual(aiCarRes.slideReports[1].swapped, false, 'Tweet with white card & timestamp must NOT be corrupted');
+      assert.strictEqual(aiCarRes.slideReports[2].swapped, false, 'Last meme slide must NOT get a false mid-slide divider bar');
+      assert.ok(aiCarRes.closingSlidePath && fs.existsSync(aiCarRes.closingSlidePath), 'Organized closing outro slide must be created on disk');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
