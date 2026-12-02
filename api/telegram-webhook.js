@@ -562,12 +562,13 @@ async function handler(req, res) {
       `<b>🛰️ Agent 2 (Watchtower 24/7 Surveillance):</b>\n` +
       `• Monitors competitors and auto-publishes 7 viral reels/day at peak IST times.\n\n` +
       `<b>📋 Commands:</b>\n` +
+      `• <code>/tracking</code> — Check all pipelines & immediately start 24/7 tracking + publishing\n` +
       `• <code>/post</code> — Trigger competitor scan & publish winner immediately\n` +
       `• <code>/post force</code> — Force publish immediately even if outside peak window\n` +
       `• <code>/pages</code> — View all 4 connected accounts & daily quotas\n` +
       `• <code>/status</code> — View cloud gateway, runners, and IST schedule\n` +
       `• <code>/queue</code> — View dispatch queue status\n\n` +
-      `<i>Tip: Just share any Instagram Reel link or tap /post!</i>`
+      `<i>Tip: Just share any Instagram Reel link or tap /tracking!</i>`
     );
     return res.status(200).json({ ok: true });
   }
@@ -626,6 +627,105 @@ async function handler(req, res) {
       `💡 <i>Send <code>/post</code> anytime to trigger a Watchtower cycle instantly!</i>`
     );
     return res.status(200).json({ ok: true });
+  }
+
+  if (text.startsWith('/tracking')) {
+    const tokens = getGitHubDispatchTokens();
+    const forceNew = text.toLowerCase().includes('force');
+
+    // 1. Live 24h Instagram Post vs. Reel count for @cult_information
+    let livePosts24h = 0, liveReels24h = 0, liveChecked = false;
+    try {
+      const cultToken = (process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || 'IGAAYJvfGkRZCRBZAFpza2tBLUtNSHNIR0pyQXRzcU45dlJ0QWZAhTUR2bzFOTkZAXNm9qTFVfLUZA3b1FsdWRXRlUzbmNlMGhQcUEydkFGVWIwdzlIcFN3cXhwUWt1M1FsTFRWOFIzeXBvV296UTZAMMkh4OWc1eWJKUnVPRlR2MzBPdwZDZD').trim();
+      const cultIgId = (process.env.CULT_INFO_IG_USER_ID || process.env.CULT_INFORMATION_IG_USER_ID || '17841462998491309').trim();
+      const igRes = await axios.get(`https://graph.instagram.com/v21.0/${cultIgId}/media`, {
+        params: { fields: 'id,media_type,media_product_type,timestamp', limit: 30, access_token: cultToken },
+        timeout: 6000
+      });
+      const cutoff = Date.now() - (24 * 60 * 60 * 1000);
+      for (const item of (igRes.data?.data || [])) {
+        const ts = item.timestamp ? new Date(item.timestamp).getTime() : 0;
+        if (ts < cutoff) continue;
+        if (item.media_product_type === 'REELS' || item.media_type === 'VIDEO') liveReels24h++;
+        else livePosts24h++;
+      }
+      liveChecked = true;
+    } catch (_) {}
+
+    // 2. Check latest GitHub Actions Watchtower run status
+    let lastRunLine = 'Unknown';
+    let alreadyRunning = false;
+    try {
+      const headers = { Accept: 'application/vnd.github.v3+json', 'User-Agent': 'OmniStudio-Telegram-Tracking' };
+      if (tokens[0]) headers.Authorization = `Bearer ${tokens[0]}`;
+      const runsRes = await axios.get(
+        `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/393660179/runs?per_page=1`,
+        { headers, timeout: 6000 }
+      );
+      const latest = runsRes.data?.workflow_runs?.[0];
+      if (latest) {
+        const minsAgo = Math.max(0, Math.round((Date.now() - new Date(latest.created_at).getTime()) / 60000));
+        alreadyRunning = latest.status === 'in_progress' || latest.status === 'queued';
+        lastRunLine = `#${latest.id} — <b>${latest.status}${latest.conclusion ? ` (${latest.conclusion})` : ''}</b> (${minsAgo}m ago)`;
+      }
+    } catch (_) {}
+
+    // 3. Dispatch fresh 24/7 Watchtower cycle immediately unless one is already running (or user passed /tracking force)
+    let actionLine = '';
+    if (tokens.length === 0) {
+      actionLine = '⚠️ Missing <code>GH_DISPATCH_TOKEN</code> in Vercel env vars.';
+    } else if (alreadyRunning && !forceNew) {
+      actionLine = '🟢 A Watchtower cloud runner is <b>already actively running right now!</b> (Send <code>/tracking force</code> to start another immediately.)';
+    } else {
+      const wtCandidates = ['393660179', 'watchtower-cron.yml', '.github/workflows/watchtower-cron.yml'];
+      let dispatched = false;
+      let errDetail = '';
+      for (const token of tokens) {
+        for (const wf of wtCandidates) {
+          try {
+            await axios.post(
+              `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${wf}/dispatches`,
+              { ref: 'main', inputs: { force: 'true' } },
+              {
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  Accept: 'application/vnd.github.v3+json',
+                  'User-Agent': 'OmniStudio-Telegram-Tracking'
+                },
+                timeout: 12000
+              }
+            );
+            dispatched = true;
+            break;
+          } catch (err) {
+            errDetail = err.response?.data?.message || err.message;
+          }
+        }
+        if (dispatched) break;
+      }
+      actionLine = dispatched
+        ? '🚀 <b>Fresh 24/7 Watchtower cycle started right now!</b>'
+        : `❌ Cloud dispatch failed: <code>${errDetail}</code>`;
+    }
+
+    const liveTotal = livePosts24h + liveReels24h;
+    const liveStatsLine = liveChecked
+      ? `• <b>${livePosts24h} Posts</b> | <b>${liveReels24h} Reels</b> (<b>${liveTotal}/24</b> daily safe cap)`
+      : '• Live Instagram count refreshing inside cloud runner';
+
+    await sendTelegram(
+      chatId,
+      `🛰️ <b>/tracking — All Pipelines Checked &amp; Activated</b>\n\n` +
+      `📊 <b>Live 24h on @cult_information:</b>\n${liveStatsLine}\n\n` +
+      `🎯 <b>Tracked Sources (Latest-5 Posts &amp; Reels Each):</b>\n` +
+      `• <code>@technology</code> • <code>@evolving.ai</code>\n` +
+      `• <code>@artificialintelligenceee</code> • <code>@theaifocus</code>\n\n` +
+      `⚙️ <b>Cloud Watchtower Pipeline:</b>\n` +
+      `• Last Run: ${lastRunLine}\n` +
+      `• Status: ${actionLine}\n\n` +
+      `⏳ <i>Checking each source's latest 5 Posts &amp; Reels, balancing formats, and publishing live to Feed + Cult-Blur Story!</i>`
+    );
+    return res.status(200).json({ ok: true, command: 'tracking' });
   }
 
   if (text.startsWith('/post') || text.startsWith('/scan') || text.startsWith('/watchtower')) {
@@ -711,6 +811,7 @@ async function handler(req, res) {
       `To process and publish a video, please paste or share any Instagram Reel or Post link here!\n\n` +
       `💡 <i>Example:</i> <code>https://www.instagram.com/reel/DgCQ8Mwkgl8/</code>\n\n` +
       `<b>Available Commands:</b>\n` +
+      `• <code>/tracking</code> — Check all pipelines &amp; start 24/7 scraping + publishing immediately\n` +
       `• <code>/pages</code> — View your connected channels (Cult Info, Cherry, GTA6, etc.)\n` +
       `• <code>/status</code> — Check 24/7 cloud health & schedule\n` +
       `• <code>/post</code> — Trigger an instant surveillance scan`

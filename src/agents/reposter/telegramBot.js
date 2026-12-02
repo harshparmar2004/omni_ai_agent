@@ -310,6 +310,27 @@ async function handleMessage(msg) {
     return;
   }
 
+  if (text.startsWith('/tracking')) {
+    setSetting('watchtower_paused', '0');
+    setSetting('watchtower_247_mode', 'true');
+    notifier.emitDashboardEvent('watchtower_status', { paused: false, mode247: true });
+    await notifier.sendTelegramMessage(
+      chatId,
+      '🛰️ <b>/tracking — All Pipelines Activated!</b>\n\n' +
+      '✅ 24/7 Watchtower resumed and armed.\n' +
+      '⏳ Scanning each tracked account\'s latest 5 Posts &amp; Reels and publishing unposted items now...'
+    );
+    try {
+      const watchtowerScheduler = require('../watchtower/scheduler');
+      watchtowerScheduler.executeCycle({ force: true }).catch(e => {
+        console.error('[Telegram /tracking Error]:', e.message);
+      });
+    } catch (e) {
+      console.warn('[Telegram /tracking Notice]:', e.message);
+    }
+    return;
+  }
+
   if (text.startsWith('/pause watchtower')) {
     setSetting('watchtower_paused', '1');
     notifier.emitDashboardEvent('watchtower_status', { paused: true });
