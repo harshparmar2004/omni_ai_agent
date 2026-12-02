@@ -1042,28 +1042,34 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       const scanX0 = Math.max(0, Math.round(blk.x0 - blk.avgH * 6.5));
       const scanX1 = Math.min(W, Math.round(blk.x1 + blk.avgH * 6.5));
       const lineDom = findDominantHueInRegion(data, W, H, scanX0, Math.max(0, blk.y0 - 2), scanX1, Math.min(H, blk.y1 + 2));
+      const isWarmMutedSkin = lineDom.hue >= 10 && lineDom.hue <= 36 && lineDom.satRatio < 0.045;
       if (
         lineDom.found &&
         lineDom.dominance >= 0.55 &&
         lineDom.satRatio >= 0.012 &&
         hueDistance(lineDom.hue, themeAccent.h) >= 18 &&
-        !(lineDom.hue >= 10 && lineDom.hue <= 42)
+        !isWarmMutedSkin
       ) {
         blkPrimaryHue = lineDom.hue;
       }
     }
 
-    if (blkPrimaryHue === null || hueDistance(blkPrimaryHue, themeAccent.h) < 18) continue;
+    if (blkPrimaryHue === null && coloreds.length === 0) continue;
 
     const alreadyCovered = [];
     for (const cw of coloreds) {
       // Reject thin edge/border slivers that don't match the line's headline typography height
       if (cw.bh < blk.avgH * 0.58) continue;
-      if (hueDistance(cw.hue, blkPrimaryHue) <= 45) {
-        remapTightWordBox(cw.bbox, blkPrimaryHue, cw.text);
+      // Convert EVERY confirmed vivid editorial theme hue (blue, cyan, orange, gold, red, purple, pink, teal)
+      // that differs from our Cult Electric Lime theme (#CCFF00)!
+      const targetWordHue = hueDistance(cw.hue, themeAccent.h) >= 18 ? cw.hue : null;
+      if (targetWordHue !== null) {
+        remapTightWordBox(cw.bbox, targetWordHue, cw.text);
         alreadyCovered.push(cw.bbox);
       }
     }
+
+    if (blkPrimaryHue === null || hueDistance(blkPrimaryHue, themeAccent.h) < 18) continue;
 
     // 2. Baseline Tail & Gap Glyph Scanner: catches short colored digits ("41", "22", "30") or bright-wall words
     //    ("AMAZON", "GOOGLE", "INVESTING", "BILLIONAIRE") sitting right on the same confirmed headline line if OCR missed them!
@@ -1131,7 +1137,9 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         else if (maxCh >= 218 && chroma <= 32) whitePx++;
         else if (chroma >= 62 && maxCh >= 135) {
           const hsl = rgbToHsl(r, g, b);
-          if (hsl.s >= 0.45 && hueDistance(hsl.h, themeAccent.h) >= 18 && !(hsl.h >= 10 && hsl.h <= 42)) {
+          // Allow vivid editorial orange/gold/red highlights (chroma >= 82, S >= 0.72) while rejecting muted skin tones!
+          const isMutedWarmSkin = hsl.h >= 10 && hsl.h <= 36 && (chroma < 82 || hsl.s < 0.72);
+          if (hsl.s >= 0.45 && hueDistance(hsl.h, themeAccent.h) >= 18 && !isMutedWarmSkin) {
             accentPx++;
           }
         }
@@ -1866,6 +1874,7 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
   const isCoverSlide = opts.isCoverSlide !== false;
   const isLastSlide = Boolean(opts.isLastSlide);
   const scanCenteredDivider = isCoverSlide || isLastSlide;
+  const scanInnerDividerText = opts.scanAllSlidesForCenteredBrand !== false;
   const ownHandleClean = String(opts.ownHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
   // Targeted zones where Instagram news/carousel pages place their logos:
@@ -1887,7 +1896,9 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
     { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: true },
     { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.88), sw: W, sh: H - Math.round(H * 0.88), scale: 2.8, isolateBright: true }
   );
-  if (scanCenteredDivider) {
+  // Scan centered mid-slide band on EVERY editorial slide (strictly shielded by isEmbeddedProseWord so
+  // lowercase/body prose is never touched, while any centered uppercase competitor brand mark on ANY slide is caught!)
+  if (scanCenteredDivider || scanInnerDividerText) {
     zones.push({ name: 'divider_band', sx: 0, sy: Math.round(H * 0.45), sw: W, sh: Math.round(H * 0.34), scale: 2.2, isolateBright: true });
   }
 
@@ -2914,6 +2925,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, mergedExtraTerms, {
       isCoverSlide: isCoverSlide && slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
       isLastSlide: isLastSlide && slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
+      scanAllSlidesForCenteredBrand: slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
       ownHandle: handleLabel
     });
 
@@ -3123,6 +3135,55 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       ctx.restore();
     }
 
+    // Rule 1 & 5 (Cohesive Cover Identity): If Slide 1 (editorial_cover) had ZERO source logos replaced,
+    // place a clean, unobtrusive CULT INFORMATION + @handle badge in the quietest top corner (away from faces/objects)
+    // unless our own brand text is already drawn on the slide.
+    let drewFallbackCoverBadge = false;
+    if (
+      isCoverSlide &&
+      mergedDetections.length === 0 &&
+      slideRole === 'editorial_cover' &&
+      handleLabel
+    ) {
+      const scoreCornerBusyness = (cx0, cx1) => {
+        let skinOrEdge = 0, total = 0, lumaSum = 0;
+        const cy0 = Math.round(H * 0.015);
+        const cy1 = Math.round(H * 0.085);
+        for (let y = cy0; y < cy1; y += 3) {
+          for (let x = cx0; x < cx1; x += 3) {
+            const p = (y * W + x) * 4;
+            const r = origImgDataCopy[p], g = origImgDataCopy[p + 1], b = origImgDataCopy[p + 2];
+            const l = r * 0.299 + g * 0.587 + b * 0.114;
+            lumaSum += l;
+            total++;
+            const hsl = rgbToHsl(r, g, b);
+            // Penalize skin tones & high brightness (white logos/text) in that corner
+            if (hsl.h >= 8 && hsl.h <= 42 && hsl.s >= 0.22 && l > 95) skinOrEdge += 2;
+            if (l > 225) skinOrEdge += 1;
+          }
+        }
+        return { score: skinOrEdge / Math.max(1, total), meanLuma: lumaSum / Math.max(1, total) };
+      };
+      const leftCorner = scoreCornerBusyness(Math.round(W * 0.02), Math.round(W * 0.34));
+      const rightCorner = scoreCornerBusyness(Math.round(W * 0.66), Math.round(W * 0.98));
+      const useRight = rightCorner.score <= leftCorner.score;
+      const chosenBox = useRight
+        ? { x0: Math.round(W * 0.72), y0: Math.round(H * 0.020), x1: Math.round(W * 0.975), y1: Math.round(H * 0.068) }
+        : { x0: Math.round(W * 0.025), y0: Math.round(H * 0.020), x1: Math.round(W * 0.28), y1: Math.round(H * 0.068) };
+      drawCornerBrandLockup(ctx, W, H, {
+        rawBrandLabel,
+        handleLabel,
+        themeAccent,
+        box: chosenBox,
+        expanded: chosenBox,
+        meanLuma: useRight ? rightCorner.meanLuma : leftCorner.meanLuma,
+        isSolidBg: false,
+        isProfileHeader: false,
+        uiScale: W / 1080
+      });
+      drewFallbackCoverBadge = true;
+    }
+
     // Snapshot pre-recolor canvas so Stage 3 QA can cleanly revert ONLY recoloring if any bleed is ever caught!
     const preRecolorSnapshot = ctx.getImageData(0, 0, W, H);
 
@@ -3146,7 +3207,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
 
     // ── STAGE 3: SELF-REVIEW VISUAL QA & AUTO-CORRECTION BEFORE FINALIZING ──
     let qaReport = { approved: true, issues: [], slideRole, aiReviewed: false };
-    if (detections.length > 0 || themeRecolor.recolored) {
+    if (detections.length > 0 || themeRecolor.recolored || drewFallbackCoverBadge) {
       const editedData = ctx.getImageData(0, 0, W, H).data;
       const localQa = reviewEditedSlideQuality(origImgDataCopy, editedData, W, H, themeAccent, {
         isCoverSlide,
@@ -3168,7 +3229,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       }
     }
 
-    if (detections.length === 0 && !themeRecolor.recolored) {
+    if (detections.length === 0 && !themeRecolor.recolored && !drewFallbackCoverBadge) {
       return {
         swapped: false,
         outputPath: absPath,
@@ -3259,7 +3320,8 @@ const PROMO_OUTRO_PATTERNS = [
   { re: /\b\d[\d,.]*\+?\s*(?:k|m)?\s*(?:readers|subscribers|members|followers)\b/i, weight: 3, label: 'social_proof_count' },
   { re: /\b(?:save\s+this\s+post|share\s+with\s+a\s+friend|tag\s+a\s+friend|dm\s+(?:us|me)|comment\s+["']?\w+["']?\s+to\s+get)\b/i, weight: 3, label: 'engagement_cta' },
   { re: /\bjoin\s+(?:the\s+)?#?1\b|\bvisit\s+our\s+website\b|\bcheck\s+out\s+our\b|\benroll\s+now\b/i, weight: 3, label: 'join_cta' },
-  { re: /\bwe\s+bring\s+you\s+(?:the\s+)?(?:latest|daily|best|biggest)\s+(?:updates|news)\b|\blatest\s+updates\s+from\s+the\s+(?:tech|ai)\b|\bupdates\s+from\s+the\s+(?:tech|ai)\s+(?:&|and)\s+(?:ai|tech)\s+world\b/i, weight: 6, label: 'brand_outro_tagline' }
+  { re: /\bwe\s+bring\s+you\s+(?:the\s+)?(?:latest|daily|best|biggest)\s+(?:updates|news)\b|\blatest\s+updates\s+from\s+the\s+(?:tech|ai)\b|\bupdates\s+from\s+the\s+(?:tech|ai)\s+(?:&|and)\s+(?:ai|tech)\s+world\b/i, weight: 6, label: 'brand_outro_tagline' },
+  { re: /\byour\s+daily\s+dose\s+of\b|\ball\s+things\s+ai\b|\beverything\s+(?:in\s+)?ai\b|\bstay\s+ahead\s+(?:in|of)\s+(?:ai|tech)\b|\bfollow\s+for\s+(?:daily|more)\b|\bhit\s+(?:the\s+)?follow\b|\btap\s+(?:the\s+)?link\b/i, weight: 5, label: 'page_promo_outro' }
 ];
 
 /**
@@ -3371,13 +3433,15 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
     ctxInvBot.drawImage(cInv, 0, botCropY, sw, botCropH, 0, 16, sw, botCropH);
 
     let fullText = '';
+    let botText = '';
     try {
       const r1 = await localWorker.recognize(cInv.toBuffer('image/png'));
       fullText += ' ' + (r1.data?.text || '');
     } catch (_) {}
     try {
       const rBot = await localWorker.recognize(cInvBot.toBuffer('image/png'));
-      fullText += ' ' + (rBot.data?.text || '');
+      botText = String(rBot.data?.text || '').replace(/\s+/g, ' ').trim();
+      fullText += ' ' + botText;
     } catch (_) {}
     try {
       const r2 = await localWorker.recognize(c.toBuffer('image/png'));
@@ -3411,18 +3475,41 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
     }
 
     const lowerNorm = normText.toLowerCase();
+    const lowerBot = botText.toLowerCase();
     let maxBrandHits = 0;
+    let brandInBottomZone = false;
     for (const bv of brandVariants) {
       const esc = bv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const m = lowerNorm.match(new RegExp(esc, 'g'));
       if (m && m.length > maxBrandHits) maxBrandHits = m.length;
+      if (lowerBot && new RegExp(esc, 'i').test(lowerBot)) brandInBottomZone = true;
     }
+    const uniqueWords = [...new Set(lowerNorm.split(/[^a-z0-9]+/).filter(w => w.length >= 2))];
+    const nonBrandWords = uniqueWords.filter(w => {
+      for (const bv of brandVariants) {
+        if (bv === w || bv.includes(w) || w.includes(bv)) return false;
+      }
+      return true;
+    });
+    const hasBumperTaglineCue = /\b(?:follow|subscribe|join|newsletter|daily|briefing|community|updates?|link|bio|save|share|swipe|network|channel|page|insights?|stay\s+ahead|turn\s+on|everything\s+ai|all\s+things)\b/i.test(lowerNorm);
+    const hasConcreteNewsFact = /\b(?:202[4-9]|billion|million|ceo|model|chip|launched|announced|released|study|report|percent)\b/i.test(lowerNorm);
+
     if (maxBrandHits >= 2 && score >= 3) {
       score += 3;
       reasons.push(`competitor_brand_repeated(x${maxBrandHits})`);
     } else if (maxBrandHits >= 1 && score >= 4) {
       score += 2;
       reasons.push('competitor_brand_with_cta');
+    } else if (
+      maxBrandHits >= 1 &&
+      nonBrandWords.length >= 2 &&
+      uniqueWords.length <= 18 &&
+      !hasConcreteNewsFact &&
+      (score >= 2 || hasBumperTaglineCue || (brandInBottomZone && nonBrandWords.length >= 3))
+    ) {
+      // Pure short source-page closing bumper card (competitor brand + promo/tagline, never a lone corner watermark on a photo slide)
+      score += 4;
+      reasons.push('competitor_closing_bumper');
     }
 
     // Visual CTA button check in bottom 24% of slide (bright solid pill button like "Subscribe for Free ->")

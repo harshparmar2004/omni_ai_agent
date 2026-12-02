@@ -24,6 +24,74 @@ function resolveGeminiApiKey() {
   return '';
 }
 
+function resolveGroqApiKey() {
+  if (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim()) {
+    return process.env.GROQ_API_KEY.trim();
+  }
+  try {
+    const { getSetting } = require('../database');
+    const k = getSetting('groq_api_key', '');
+    if (k && k.trim()) return k.trim();
+  } catch (_) {}
+  return '';
+}
+
+/**
+ * Groq Multimodal Vision fallback (Llama-4 Scout / Maverick Vision) so cloud runs still get
+ * true per-slide AI analysis & Stage-3 visual QA even when Gemini API returns 403 or quota limits!
+ */
+async function callGroqVisionJson(imagePaths, prompt, timeoutMs = 18000) {
+  const groqKey = resolveGroqApiKey();
+  if (!groqKey) return null;
+
+  const paths = Array.isArray(imagePaths) ? imagePaths : [imagePaths];
+  const content = [{ type: 'text', text: prompt }];
+  for (const p of paths) {
+    if (!p || !fs.existsSync(p)) continue;
+    const ext = path.extname(p).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+    const b64 = fs.readFileSync(p).toString('base64');
+    content.push({
+      type: 'image_url',
+      image_url: { url: `data:${mimeType};base64,${b64}` }
+    });
+  }
+  if (content.length <= 1) return null;
+
+  const models = [
+    process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct',
+    'meta-llama/llama-4-maverick-17b-128e-instruct'
+  ];
+
+  for (const model of models) {
+    try {
+      const res = await axios.post(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          model,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content }]
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: timeoutMs
+        }
+      );
+      const rawText = res.data?.choices?.[0]?.message?.content || '';
+      const parsed = parseLooseJson(rawText);
+      if (parsed) return parsed;
+    } catch (err) {
+      const status = err.response?.status;
+      if (status === 401 || status === 403) return null;
+    }
+  }
+  return null;
+}
+
 function parseLooseJson(text) {
   if (!text) return null;
   const cleaned = String(text)
@@ -42,52 +110,56 @@ function parseLooseJson(text) {
 }
 
 /**
- * Calls Gemini Vision (gemini-2.5-flash with gemini-2.0-flash fallback) with one or two images
- * and returns parsed JSON or null (never throws, safe fallback when offline/quota-limited).
+ * Calls Multimodal Vision AI (Gemini 2.5/2.0 Flash primary, Groq Llama-4 Scout Vision automatic fallback)
+ * with one or two images and returns parsed JSON or null (never throws).
  */
 async function callGeminiVisionJson(imagePaths, prompt, timeoutMs = 18000) {
   const apiKey = resolveGeminiApiKey();
-  if (!apiKey) return null;
 
-  const paths = Array.isArray(imagePaths) ? imagePaths : [imagePaths];
-  const imageParts = [];
-  for (const p of paths) {
-    if (!p || !fs.existsSync(p)) continue;
-    const ext = path.extname(p).toLowerCase();
-    const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-    const b64 = fs.readFileSync(p).toString('base64');
-    imageParts.push({ inline_data: { mime_type: mimeType, data: b64 } });
-  }
-  if (imageParts.length === 0) return null;
+  if (apiKey) {
+    const paths = Array.isArray(imagePaths) ? imagePaths : [imagePaths];
+    const imageParts = [];
+    for (const p of paths) {
+      if (!p || !fs.existsSync(p)) continue;
+      const ext = path.extname(p).toLowerCase();
+      const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+      const b64 = fs.readFileSync(p).toString('base64');
+      imageParts.push({ inline_data: { mime_type: mimeType, data: b64 } });
+    }
 
-  const models = [
-    process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash',
-    'gemini-2.0-flash'
-  ];
+    if (imageParts.length > 0) {
+      const models = [
+        process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash',
+        'gemini-2.0-flash'
+      ];
 
-  for (const model of models) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await axios.post(
-        url,
-        {
-          contents: [{ parts: [{ text: prompt }, ...imageParts] }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json'
-          }
-        },
-        { timeout: timeoutMs }
-      );
-      const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const parsed = parseLooseJson(rawText);
-      if (parsed) return parsed;
-    } catch (err) {
-      const status = err.response?.status;
-      if (status === 401 || status === 403) return null; // Invalid/blocked key: stop retrying immediately
+      for (const model of models) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const res = await axios.post(
+            url,
+            {
+              contents: [{ parts: [{ text: prompt }, ...imageParts] }],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: 'application/json'
+              }
+            },
+            { timeout: timeoutMs }
+          );
+          const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = parseLooseJson(rawText);
+          if (parsed) return parsed;
+        } catch (err) {
+          const status = err.response?.status;
+          if (status === 401 || status === 403) break; // Immediately fail over to Groq Vision!
+        }
+      }
     }
   }
-  return null;
+
+  // Automatic failover to Groq Llama-4 Vision when Gemini key is absent or blocked
+  return await callGroqVisionJson(imagePaths, prompt, timeoutMs);
 }
 
 /**
