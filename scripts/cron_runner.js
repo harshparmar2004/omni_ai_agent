@@ -239,7 +239,12 @@ async function main() {
   const newReelsCount = scanResult?.newPostsCount || 0;
   const winnersByPage = (selectedWinners || []).filter(w => w.winners && w.winners.length > 0);
 
-  // Single Clean Message 1: Scan Summary + Finalized Reel to Post per target page
+  // Single Clean Message 1: Per-Page Discovery Report + Finalized Posts & Reels to Publish
+  const perSourceLines = (scanResult?.results || []).map(r => {
+    if (r.status !== 'ok') return `• <code>@${r.username}</code>: ⚠️ ${r.error || 'scrape failed'}`;
+    return `• <code>@${r.username}</code>: <b>+${r.newFeedPosts || 0} new Post(s)</b>, <b>+${r.newReels || 0} new Reel(s)</b> <i>(${r.foundPosts || 0} checked)</i>`;
+  }).join('\n');
+
   if (adminChatId) {
     if (winnersByPage.length > 0) {
       for (const wp of winnersByPage) {
@@ -257,12 +262,12 @@ async function main() {
           await notifier.sendTelegramMessage(
             adminChatId,
             `🛰️ <b>Agent 2: Watchtower 24/7 Pipeline Engaged</b>\n\n` +
-            `📊 <b>Live 24h on ${pageObj.handle}:</b> <b>${livePosts} Posts</b> | <b>${liveReels} Reels</b> (<b>${liveTotal}/${pageObj.daily_quota || 24}</b> daily cap)\n` +
-            `🔍 <b>Sources Checked:</b> ${sourcesCount} accounts (+${newReelsCount} fresh items)\n\n` +
+            `🔍 <b>Per-Page Scan Results (${sourcesCount} accounts):</b>\n${perSourceLines || `• +${newReelsCount} fresh items`}\n\n` +
+            `📊 <b>Live 24h on ${pageObj.handle}:</b> <b>${livePosts} Posts</b> | <b>${liveReels} Reels</b> (<b>${liveTotal}/${pageObj.daily_quota || 24}</b> daily cap)\n\n` +
             `🎯 <b>Queued This Cycle (${wp.selectedPosts || 0} Post(s) + ${wp.selectedReels || 0} Reel(s)):</b>\n` +
             `${queuedList}\n\n` +
             `🔗 <b>Lead ${topKindLabel}:</b> <a href="${topSourceUrl}">${topSourceUrl}</a>\n` +
-            `⏳ <i>Applying bespoke Post & Reel algorithms and publishing to Feed + Cult-Blur Story...</i>`
+            `⏳ <i>Applying bespoke Post &amp; Reel algorithms and publishing to Feed + Cult-Blur Story...</i>`
           );
         } catch (e) {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
@@ -273,9 +278,8 @@ async function main() {
         await notifier.sendTelegramMessage(
           adminChatId,
           `🛰️ <b>Agent 2: Surveillance Scan Complete</b>\n\n` +
-          `• Sources Monitored: <b>${sourcesCount} accounts</b>\n` +
-          `• Fresh Reels Ingested: <b>+${newReelsCount} reels</b>\n` +
-          `• Status: <i>${windowStatus.isNightBlackout ? '🌙 Night Blackout Active (Zero overnight posting to prevent bot flags)' : 'Window quota already reached. Waiting for next peak slot.'}</i>`
+          `🔍 <b>Per-Page Scan Results (${sourcesCount} accounts):</b>\n${perSourceLines || `• +${newReelsCount} fresh items`}\n\n` +
+          `• Status: <i>${windowStatus.isNightBlackout && !windowStatus.is247Mode ? '🌙 Night Blackout Active' : 'All latest 5 Posts & Reels from every tracked page are already published or daily cap reached.'}</i>`
         );
       } catch (e) {}
     }

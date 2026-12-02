@@ -720,6 +720,7 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     { name: 'top_strip', sy: Math.round(H * 0.06), sh: Math.round(H * 0.18) },
     { name: 'panel1_strip', sy: Math.round(H * 0.21), sh: Math.round(H * 0.135) },
     { name: 'panel2_strip', sy: Math.round(H * 0.54), sh: Math.round(H * 0.175) },
+    { name: 'lower_headline_strip', sy: Math.round(H * 0.68), sh: Math.round(H * 0.20) },
     { name: 'lower_strip', sy: Math.round(H * 0.62), sh: H - Math.round(H * 0.62) }
   ];
 
@@ -1108,10 +1109,80 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     };
   }
 
+  // MODE 2A-Fallback: Universal Two-Tone Headline Row Scanner (catches blue/colored condensed headlines like
+  // "AMAZON IS TAKING THE AI CHIP" on dark editorial cards even if OCR skipped the large condensed font!)
+  const slideRole = options.slideRole || 'editorial_news_card';
+  if (slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt') {
+    const scanTop = Math.round(H * 0.58);
+    const scanBot = Math.round(H * 0.90);
+    const twoToneRows = [];
+    for (let y = scanTop; y < scanBot; y += 2) {
+      let whitePx = 0, accentPx = 0, darkPx = 0, rowTotal = 0;
+      const rowOff = y * W * 4;
+      for (let x = Math.round(W * 0.02); x < Math.round(W * 0.98); x += 2) {
+        const p = rowOff + x * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        const maxCh = Math.max(r, g, b);
+        const minCh = Math.min(r, g, b);
+        const chroma = maxCh - minCh;
+        const luma = r * 0.299 + g * 0.587 + b * 0.114;
+        rowTotal++;
+        if (luma < 58) darkPx++;
+        else if (maxCh >= 218 && chroma <= 32) whitePx++;
+        else if (chroma >= 62 && maxCh >= 135) {
+          const hsl = rgbToHsl(r, g, b);
+          if (hsl.s >= 0.45 && hueDistance(hsl.h, themeAccent.h) >= 18 && !(hsl.h >= 10 && hsl.h <= 42)) {
+            accentPx++;
+          }
+        }
+      }
+      const wFrac = whitePx / Math.max(1, rowTotal);
+      const aFrac = accentPx / Math.max(1, rowTotal);
+      const dFrac = darkPx / Math.max(1, rowTotal);
+      if (wFrac >= 0.08 && aFrac >= 0.05 && dFrac >= 0.14) {
+        twoToneRows.push(y);
+      }
+    }
+
+    // Group contiguous two-tone rows into horizontal headline line bands (height 26..135px)
+    const rowSpans = [];
+    for (const y of twoToneRows) {
+      const prev = rowSpans[rowSpans.length - 1];
+      if (prev && y - prev.y1 <= 10) prev.y1 = y;
+      else rowSpans.push({ y0: y, y1: y });
+    }
+    for (const sp of rowSpans) {
+      const sh = sp.y1 - sp.y0;
+      if (sh < 24 || sh > Math.round(H * 0.12)) continue;
+      const bandDom = findDominantHueInRegion(data, W, H, Math.round(W * 0.02), sp.y0, Math.round(W * 0.98), sp.y1);
+      if (!bandDom.found || bandDom.dominance < 0.55 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
+      const clusters = findTextBoundedHueClustersOnLine(
+        data, W, H, Math.max(0, sp.y0 - 4), Math.min(H, sp.y1 + 4), Math.round(W * 0.01), Math.round(W * 0.99), bandDom.hue, 42
+      );
+      for (const cl of clusters) {
+        remapTightWordBox(cl, bandDom.hue, '[ROW_ACCENT]');
+      }
+    }
+
+    if (totalRecoloredPx >= 120) {
+      ctx.putImageData(imgObj, 0, 0);
+      return {
+        recolored: true,
+        mode: 'two_tone_headline_row',
+        sourceHue: lastSourceHue,
+        targetHex: themeAccent.hex,
+        recoloredPx: totalRecoloredPx,
+        blockY0: minBlockY0 < H ? minBlockY0 : scanTop,
+        blockY1: maxBlockY1 > 0 ? maxBlockY1 : scanBot,
+        recoloredBoxes,
+        words: matchedWords
+      };
+    }
+  }
+
   // MODE 2B: Universal Blind All-White Editorial Headline (no divider bar & no competitor highlight color,
   // e.g. Slide 2 dark news summary card: "Anthropic has delayed pretraining its next AI model...")
   // NEVER runs on tweet screenshots or full-page plain text prompts!
-  const slideRole = options.slideRole || 'editorial_news_card';
   if (slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt') {
     // Dynamically locate the solid dark bottom text card by scanning upward from 93% to 58%,
     // so bright colored objects ABOVE the text card (e.g. a yellow calendar) never block highlighting!
@@ -1793,11 +1864,13 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
   const W = img.width;
   const H = img.height;
   const isCoverSlide = opts.isCoverSlide !== false;
+  const isLastSlide = Boolean(opts.isLastSlide);
+  const scanCenteredDivider = isCoverSlide || isLastSlide;
   const ownHandleClean = String(opts.ownHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
   // Targeted zones where Instagram news/carousel pages place their logos:
   const zones = [];
-  if (isCoverSlide) {
+  if (scanCenteredDivider) {
     const dividerRows = findHorizontalDividerCandidateRows(img);
     for (const dy of dividerRows) {
       const stripH = Math.max(46, Math.round(H * 0.044));
@@ -1814,7 +1887,7 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
     { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: true },
     { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.88), sw: W, sh: H - Math.round(H * 0.88), scale: 2.8, isolateBright: true }
   );
-  if (isCoverSlide) {
+  if (scanCenteredDivider) {
     zones.push({ name: 'divider_band', sx: 0, sy: Math.round(H * 0.45), sw: W, sh: Math.round(H * 0.34), scale: 2.2, isolateBright: true });
   }
 
@@ -2831,8 +2904,16 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       mergedExtraTerms.push(visionPlan.sourceBrandNameDetected);
     }
 
+    const isLastSlide = Boolean(options.isLastSlide) || (
+      typeof options.slideIndex === 'number' &&
+      typeof options.totalSlides === 'number' &&
+      options.totalSlides > 1 &&
+      options.slideIndex === options.totalSlides - 1
+    );
+
     const detections = await detectSourceBrandLocationsOnSlide(img, sourceUsername, localWorker, mergedExtraTerms, {
       isCoverSlide: isCoverSlide && slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
+      isLastSlide: isLastSlide && slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt',
       ownHandle: handleLabel
     });
 
@@ -3177,7 +3258,8 @@ const PROMO_OUTRO_PATTERNS = [
   { re: /\balways\s+free\b|\b100%\s+free\b|\bfree\s+(?:guide|course|ebook|prompts|toolkit)\b/i, weight: 3, label: 'free_offer_promo' },
   { re: /\b\d[\d,.]*\+?\s*(?:k|m)?\s*(?:readers|subscribers|members|followers)\b/i, weight: 3, label: 'social_proof_count' },
   { re: /\b(?:save\s+this\s+post|share\s+with\s+a\s+friend|tag\s+a\s+friend|dm\s+(?:us|me)|comment\s+["']?\w+["']?\s+to\s+get)\b/i, weight: 3, label: 'engagement_cta' },
-  { re: /\bjoin\s+(?:the\s+)?#?1\b|\bvisit\s+our\s+website\b|\bcheck\s+out\s+our\b|\benroll\s+now\b/i, weight: 3, label: 'join_cta' }
+  { re: /\bjoin\s+(?:the\s+)?#?1\b|\bvisit\s+our\s+website\b|\bcheck\s+out\s+our\b|\benroll\s+now\b/i, weight: 3, label: 'join_cta' },
+  { re: /\bwe\s+bring\s+you\s+(?:the\s+)?(?:latest|daily|best|biggest)\s+(?:updates|news)\b|\blatest\s+updates\s+from\s+the\s+(?:tech|ai)\b|\bupdates\s+from\s+the\s+(?:tech|ai)\s+(?:&|and)\s+(?:ai|tech)\s+world\b/i, weight: 6, label: 'brand_outro_tagline' }
 ];
 
 /**
@@ -3278,10 +3360,24 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
     }
     ctxInv.putImageData(invData, 0, 0);
 
+    // Also crop strictly the bottom 38% of cInv (where editorial promo outros & brand taglines sit)
+    // so bright photos/hardware in the top 62% never hide the bottom outro headline from Tesseract!
+    const botCropY = Math.round(sh * 0.62);
+    const botCropH = Math.max(40, sh - botCropY);
+    const cInvBot = createCanvas(sw, botCropH + 32);
+    const ctxInvBot = cInvBot.getContext('2d');
+    ctxInvBot.fillStyle = '#FFFFFF';
+    ctxInvBot.fillRect(0, 0, sw, botCropH + 32);
+    ctxInvBot.drawImage(cInv, 0, botCropY, sw, botCropH, 0, 16, sw, botCropH);
+
     let fullText = '';
     try {
       const r1 = await localWorker.recognize(cInv.toBuffer('image/png'));
       fullText += ' ' + (r1.data?.text || '');
+    } catch (_) {}
+    try {
+      const rBot = await localWorker.recognize(cInvBot.toBuffer('image/png'));
+      fullText += ' ' + (rBot.data?.text || '');
     } catch (_) {}
     try {
       const r2 = await localWorker.recognize(c.toBuffer('image/png'));

@@ -77,7 +77,16 @@ async function scanAllSources(options = {}) {
       });
 
       let srcNewCount = 0;
+      let srcNewPosts = 0;
+      let srcNewReels = 0;
+      let srcTotalPosts = 0;
+      let srcTotalReels = 0;
       for (const p of res.posts) {
+        const inferredKind = String(p.mediaType || (String(p.url || '').includes('/reel/') ? 'reel' : 'image')).toLowerCase();
+        const isReelItem = inferredKind === 'reel' || inferredKind === 'video';
+        if (isReelItem) srcTotalReels++;
+        else srcTotalPosts++;
+
         // Check if shortcode already exists in discovered_posts or publish_jobs
         const existingDisc = getDiscoveredPostByShortcode(p.shortcode);
         let existingJob = null;
@@ -126,11 +135,13 @@ async function scanAllSources(options = {}) {
 
         if (postStatus === 'new' || postStatus === 'reservoir_buffer') {
           srcNewCount++;
+          if (isReelItem) srcNewReels++;
+          else srcNewPosts++;
           newPostsCount++;
         }
       }
 
-      console.log(`[Watchtower Scanner] ✓ @${src.username}: ${res.posts.length} posts inspected (+${srcNewCount} new)`);
+      console.log(`[Watchtower Scanner] ✓ @${src.username}: ${res.posts.length} checked (+${srcNewPosts} new Posts, +${srcNewReels} new Reels)`);
 
       if (srcNewCount > 0) {
         updateSourceAccount(src.id, {
@@ -143,7 +154,11 @@ async function scanAllSources(options = {}) {
         username: src.username,
         status: 'ok',
         foundPosts: res.posts.length,
-        newPosts: srcNewCount
+        totalPosts: srcTotalPosts,
+        totalReels: srcTotalReels,
+        newPosts: srcNewCount,
+        newFeedPosts: srcNewPosts,
+        newReels: srcNewReels
       });
 
     } catch (err) {

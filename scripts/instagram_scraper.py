@@ -303,32 +303,49 @@ async def scrape_profile(username, url):
                         "media_type": 'reel' if kind == 'reel' else 'image'
                     })
 
-            # 5. Also scan /reels/ tab if main profile grid had 0 items OR 0 reels,
-            # so Watchtower ALWAYS discovers BOTH fresh Posts/Carousels (/p/) AND fresh Reels (/reel/)!
-            has_any_reel = any(c.get("media_type") == "reel" for c in clean_candidates)
-            if len(clean_candidates) == 0 or not has_any_reel:
-                reels_target = f"https://www.instagram.com/{username}/reels/"
-                sys.stderr.write(f"[Scraper] Scanning reels tab to capture Reels alongside Posts: {reels_target}...\n")
+            # 5. ALWAYS scan /{username}/reels/ tab alongside main grid so pages with separate
+            # photo grids and Reels tabs ALWAYS return BOTH their newest Posts/Carousels AND newest Reels!
+            reels_target = f"https://www.instagram.com/{username}/reels/"
+            sys.stderr.write(f"[Scraper] Scanning reels tab to capture Reels alongside Posts: {reels_target}...\n")
+            try:
+                await page.goto(reels_target, timeout=20000, wait_until="domcontentloaded")
+                await page.wait_for_timeout(2000)
                 try:
-                    await page.goto(reels_target, timeout=20000, wait_until="domcontentloaded")
-                    await page.wait_for_timeout(2200)
-                    reels_dom = await page.evaluate(r"""() => {
-                        const links = Array.from(document.querySelectorAll('a[href*="/reel/"]'));
-                        return links.map(a => {
-                            const m = (a.getAttribute('href') || '').match(/\/(?:[A-Za-z0-9_.-]+\/)?reel\/([A-Za-z0-9_-]{9,13})/);
-                            return m ? m[1] : null;
-                        }).filter(Boolean);
+                    await page.keyboard.press("Escape")
+                    await page.wait_for_timeout(250)
+                    await page.evaluate("""() => {
+                        document.querySelectorAll('div[role="dialog"]').forEach(d => d.remove());
+                        document.body.style.overflow = 'auto';
                     }""")
-                    for sc in reels_dom:
-                        if sc and sc.lower() not in excluded and len(sc) >= 9 and sc not in seen_sc:
+                    await page.mouse.wheel(0, 350)
+                    await page.wait_for_timeout(600)
+                except Exception:
+                    pass
+                reels_dom = await page.evaluate(r"""() => {
+                    const links = Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/reels/"]'));
+                    return links.map(a => {
+                        const m = (a.getAttribute('href') || '').match(/\/(?:[A-Za-z0-9_.-]+\/)?reels?\/([A-Za-z0-9_-]{9,13})/);
+                        return m ? m[1] : null;
+                    }).filter(Boolean);
+                }""")
+                reels_html = await page.content()
+                reels_html_matches = re.findall(r'/(?:[A-Za-z0-9_.-]+/)?reel/([A-Za-z0-9_-]{9,13})', reels_html)
+                for sc in list(reels_dom) + list(reels_html_matches):
+                    if sc and sc.lower() not in excluded and len(sc) >= 9:
+                        existing_idx = next((idx for idx, item in enumerate(clean_candidates) if item["shortcode"] == sc), None)
+                        if existing_idx is not None:
+                            # Upgrade misclassified /p/ video links to true 'reel' when present on the Reels tab
+                            clean_candidates[existing_idx]["media_type"] = "reel"
+                            clean_candidates[existing_idx]["kind"] = "reel"
+                        elif sc not in seen_sc:
                             seen_sc.add(sc)
                             clean_candidates.append({
                                 "shortcode": sc,
                                 "kind": "reel",
                                 "media_type": "reel"
                             })
-                except Exception as p_err:
-                    sys.stderr.write(f"[Scraper] Reels tab notice: {str(p_err)}\n")
+            except Exception as p_err:
+                sys.stderr.write(f"[Scraper] Reels tab notice: {str(p_err)}\n")
 
             meta_desc_match = re.search(r'<meta\s+(?:property|name)="(?:og:description|description)"\s+content="([^"]*)"', raw_html, re.I)
             meta_desc = meta_desc_match.group(1) if meta_desc_match else ""
@@ -355,15 +372,20 @@ async def scrape_profile(username, url):
             # Sort descending by media_id (highest media_id is strictly the newest post/reel)
             enriched_candidates.sort(key=lambda x: x["media_id"], reverse=True)
 
-            # Filter: Exclude posts older than 72 hours to eliminate stale pinned posts.
-            # If all are older than 72h, keep the newest available.
-            fresh_candidates = [c for c in enriched_candidates if c["age_hours"] <= 72.0]
-            if not fresh_candidates:
-                fresh_candidates = enriched_candidates
+            # Keep Posts/Carousels and Reels in SEPARATE guaranteed slots (up to 8 newest Posts + 6 newest Reels)
+            # so high-volume Carousel pages NEVER push Reels off the returned list!
+            all_posts = [c for c in enriched_candidates if c["media_type"] != "reel"]
+            all_reels = [c for c in enriched_candidates if c["media_type"] == "reel"]
+
+            fresh_posts = [c for c in all_posts if c["age_hours"] <= 72.0][:8] or all_posts[:5]
+            fresh_reels = [c for c in all_reels if c["age_hours"] <= 168.0][:6] or all_reels[:5]
+
+            fresh_candidates = fresh_posts + fresh_reels
+            fresh_candidates.sort(key=lambda x: x["media_id"], reverse=True)
 
             unique_posts = [
                 f"https://www.instagram.com/{'reel' if c['media_type'] == 'reel' else 'p'}/{c['shortcode']}/"
-                for c in fresh_candidates[:12]
+                for c in fresh_candidates
             ]
             detailed_posts = [
                 {
@@ -375,9 +397,9 @@ async def scrape_profile(username, url):
                     "media_type": c["media_type"],
                     "kind": c["kind"]
                 }
-                for c in fresh_candidates[:12]
+                for c in fresh_candidates
             ]
-            sys.stderr.write(f"[Scraper] Finished @{username}. Current URL: {page.url}. Extracted {len(unique_posts)} posts/reels (newest first, top: {fresh_candidates[0]['shortcode'] if fresh_candidates else 'None'} [{fresh_candidates[0]['media_type'] if fresh_candidates else ''}]).\n")
+            sys.stderr.write(f"[Scraper] Finished @{username}. Current URL: {page.url}. Extracted {len(fresh_posts)} posts + {len(fresh_reels)} reels (newest: {fresh_candidates[0]['shortcode'] if fresh_candidates else 'None'} [{fresh_candidates[0]['media_type'] if fresh_candidates else ''}]).\n")
 
             followers_match = re.search(r'([\d,KkMm.]+)\s+Followers', meta_desc)
             following_match = re.search(r'([\d,KkMm.]+)\s+Following', meta_desc)
