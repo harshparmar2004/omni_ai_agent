@@ -71,13 +71,16 @@ async function main() {
   const { createPage, updatePage, createSourceAccount, getSourceAccounts, updateSourceAccount, getPageById } = require('../src/database');
   let pages = getPages({ isActiveOnly: true });
 
+  // Active fallback tokens (mirrors scripts/repost_single.js so cloud runners never stall if a GitHub Secret is unset)
+  const FALLBACK_CULT_TOKEN = 'IGAAYJvfGkRZCRBZAFpza2tBLUtNSHNIR0pyQXRzcU45dlJ0QWZAhTUR2bzFOTkZAXNm9qTFVfLUZA3b1FsdWRXRlUzbmNlMGhQcUEydkFGVWIwdzlIcFN3cXhwUWt1M1FsTFRWOFIzeXBvV296UTZAMMkh4OWc1eWJKUnVPRlR2MzBPdwZDZD';
+
   if (pages.length === 0) {
     console.log('📄 No pages found in database. Initializing default baseline channels...');
     const defaultPages = [
       { slug: 'gta6', name: 'GTA 6 Updates 007', handle: '@gta6_updates_007', ig_user_id: process.env.IG_USER_ID || '29662149860039587', access_token: process.env.META_ACCESS_TOKEN || '', default_hashtags: '#gta6 #gtavi #rockstargames #vicecity #gta6leaks', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
       { slug: 'movies', name: 'Movie Recommendations', handle: '@movie_series_365', ig_user_id: process.env.MOVIE_IG_USER_ID || '29048404444808513', access_token: process.env.MOVIE_META_ACCESS_TOKEN || '', default_hashtags: '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
       { slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', ig_user_id: process.env.CLUBBING_IG_USER_ID || '29109331262052643', access_token: process.env.CLUBBING_CULT_META_ACCESS_TOKEN || process.env.CLUBBING_META_ACCESS_TOKEN || '', default_hashtags: '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
-      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || '', default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay', post_mode: 'auto', daily_quota: 24, posts_per_cycle: 3, min_spacing_minutes: 15 }
+      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || FALLBACK_CULT_TOKEN, default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay', post_mode: 'auto', daily_quota: 24, posts_per_cycle: 3, min_spacing_minutes: 15 }
     ];
 
     for (const p of defaultPages) {
@@ -91,19 +94,22 @@ async function main() {
     pages = getPages({ isActiveOnly: true });
   }
 
-  // Ensure Cult Information (@cult_information) is always configured for hands-free peak-window auto-posting
+  // Ensure Cult Information (@cult_information) is always configured for hands-free 24/7 auto-posting
   // tracking its 4 verified high-volume AI/Tech news pages (Posts/Carousels + Reels, up to 24/day within Meta safe cap)
   const CULT_AUTONOMOUS_SOURCES = ['technology', 'evolving.ai', 'artificialintelligenceee', 'theaifocus'];
   const LEGACY_CULT_SOURCES = new Set(['veritasium', 'mkbhd', 'wired', 'techinsider']);
   const cultPage = pages.find(p => p.slug === 'cult_information' || (p.handle || '').includes('cult_information'));
   if (cultPage) {
-    const cultToken = process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || cultPage.access_token || '';
+    const rawEnvToken = (process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || '').trim();
+    const existingDbToken = (cultPage.access_token || '').trim();
+    const cultToken = (rawEnvToken.length > 30 ? rawEnvToken : '') || (existingDbToken.length > 30 ? existingDbToken : '') || FALLBACK_CULT_TOKEN;
     updatePage(cultPage.id, {
+      ig_user_id: process.env.CULT_INFO_IG_USER_ID || process.env.CULT_INFORMATION_IG_USER_ID || cultPage.ig_user_id || '17841462998491309',
       post_mode: 'auto',
       daily_quota: 24,
       posts_per_cycle: 3,
       min_spacing_minutes: 15,
-      ...(cultToken ? { access_token: cultToken } : {})
+      access_token: cultToken
     });
     const existingCultSources = getSourceAccounts({ pageId: cultPage.id });
     for (const src of existingCultSources) {
@@ -208,11 +214,17 @@ async function main() {
 
   const notifier = require('../src/core/notifier');
 
-  // 4. Run Watchtower Surveillance Scanner across competitor accounts (limit=12 to capture 10-20 posts+reels/day!)
+  // 4. Run Watchtower Surveillance Scanner strictly for active AUTO-mode pages (avoids wasting 5+ min on paused review pages!)
   const { scanAllSources } = require('../src/agents/watchtower/scanner');
-  console.log('\n[Cron Runner] 🛰️ Step 1: Scanning monitored competitor accounts (Posts/Carousels + Reels)...');
-  const scanResult = await scanAllSources({ limit: 12, quick: isDryRun });
-  console.log(`[Cron Runner] ✓ Scan complete. Monitored sources checked.`);
+  const autoPageIds = pages.filter(p => p.post_mode === 'auto').map(p => p.id);
+  console.log(`\n[Cron Runner] 🛰️ Step 1: Scanning monitored competitor accounts (Posts/Carousels + Reels) for ${autoPageIds.length > 0 ? `AUTO pages [${autoPageIds.join(', ')}]` : 'ALL pages'}...`);
+  const scanResult = await scanAllSources({
+    limit: 12,
+    quick: isDryRun,
+    fastDelayMs: 4500,
+    ...(autoPageIds.length > 0 ? { pageIds: autoPageIds } : {})
+  });
+  console.log(`[Cron Runner] ✓ Scan complete: ${scanResult.sourcesChecked} sources checked, +${scanResult.newPostsCount} new posts/reels discovered.`);
 
   // 5. Evaluate and Select Candidate Posts (Virality Scoring)
   const { evaluateAndSelectPosts, getPeakWindowStatus } = require('../src/agents/watchtower/selector');
@@ -350,7 +362,15 @@ async function main() {
             await new Promise(r => setTimeout(r, 12000));
           }
         } else {
-          console.log(`[Cron Runner] ℹ️ Job #${job.id} ended with status: ${currentJob?.status}`);
+          console.log(`[Cron Runner] ℹ️ Job #${job.id} ended with status: ${currentJob?.status} | error: ${currentJob?.error || 'none'}`);
+          if (currentJob?.status === 'failed' && adminChatId) {
+            try {
+              await notifier.sendTelegramMessage(
+                adminChatId,
+                `⚠️ <b>Watchtower Job #${job.id} Failed</b>\n• Page: <b>${page?.handle}</b>\n• Source: <code>#${job.shortcode}</code>\n• Reason: <code>${String(currentJob.error || 'Unknown error').slice(0, 260)}</code>`
+              );
+            } catch (_) {}
+          }
         }
       } catch (err) {
         console.error(`[Cron Runner] ❌ Job #${job.id} failed: ${err.message}`);

@@ -23,7 +23,11 @@ function randomInt(min, max) {
  */
 
 async function scanAllSources(options = {}) {
-  const sources = getSourceAccounts({ isActiveOnly: true });
+  let sources = getSourceAccounts({ isActiveOnly: true });
+  if (Array.isArray(options.pageIds) && options.pageIds.length > 0) {
+    const allowedSet = new Set(options.pageIds.map(id => Number(id)));
+    sources = sources.filter(s => allowedSet.has(Number(s.page_id)));
+  }
   console.log(`[Watchtower Scanner] 🛰️ Commencing surveillance scan across ${sources.length} active sources...`);
 
   const results = [];
@@ -35,7 +39,7 @@ async function scanAllSources(options = {}) {
 
     // Inter-source human emulation delay (except first item)
     if (i > 0 && !options.quick) {
-      const delayMs = randomInt(8000, 22000);
+      const delayMs = options.fastDelayMs ? randomInt(2500, options.fastDelayMs) : randomInt(8000, 22000);
       console.log(`[Watchtower Pacing] ⏳ Sleeping ${(delayMs / 1000).toFixed(1)}s before checking @${src.username}...`);
       await sleep(delayMs);
     }

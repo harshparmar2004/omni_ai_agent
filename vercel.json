@@ -5,6 +5,10 @@
   "crons": [
     {
       "path": "/api/cron-trigger",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron-trigger",
       "schedule": "30 3 * * *"
     },
     {
@@ -30,6 +34,22 @@
     {
       "path": "/api/cron-trigger",
       "schedule": "45 15 * * *"
+    },
+    {
+      "path": "/api/cron-trigger",
+      "schedule": "30 17 * * *"
+    },
+    {
+      "path": "/api/cron-trigger",
+      "schedule": "0 19 * * *"
+    },
+    {
+      "path": "/api/cron-trigger",
+      "schedule": "30 20 * * *"
+    },
+    {
+      "path": "/api/cron-trigger",
+      "schedule": "0 22 * * *"
     }
   ],
   "rewrites": [
