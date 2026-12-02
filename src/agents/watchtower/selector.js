@@ -1,3 +1,4 @@
+const axios = require('axios');
 const {
   getPages,
   listDiscoveredPosts,
@@ -10,6 +11,137 @@ const {
 const { enqueueJob } = require('../../core/jobQueue');
 const notifier = require('../../core/notifier');
 const { shortcodeToTimestamp } = require('./sourceReaders/guestReader');
+const { getGraphBase } = require('../../core/tokenManager');
+
+/**
+ * Queries Instagram Graph API for a page's exact live last-24h Post vs. Reel counts
+ * (includes both Watchtower auto-posts and manual Telegram posts, surviving cache resets).
+ */
+async function fetchLive24hFormatCounts(page) {
+  const fallback = { liveChecked: false, total24h: 0, posts24h: 0, reels24h: 0 };
+  const token = String(page?.access_token || '').trim();
+  const igUserId = String(page?.ig_user_id || '').trim();
+  if (!token || token.length < 30 || !igUserId || igUserId.includes('PENDING')) {
+    return fallback;
+  }
+  try {
+    const baseUrl = getGraphBase(token);
+    const res = await axios.get(`${baseUrl}/${igUserId}/media`, {
+      params: {
+        fields: 'id,media_type,media_product_type,timestamp',
+        limit: 30,
+        access_token: token
+      },
+      timeout: 8000
+    });
+    const cutoffMs = Date.now() - (24 * 60 * 60 * 1000);
+    const recent = (res.data?.data || []).filter(item => {
+      const ts = item.timestamp ? new Date(item.timestamp).getTime() : 0;
+      return ts >= cutoffMs;
+    });
+    let posts24h = 0;
+    let reels24h = 0;
+    for (const item of recent) {
+      const isReel = item.media_product_type === 'REELS' || item.media_type === 'VIDEO';
+      if (isReel) reels24h++;
+      else posts24h++;
+    }
+    return {
+      liveChecked: true,
+      total24h: posts24h + reels24h,
+      posts24h,
+      reels24h
+    };
+  } catch (e) {
+    console.warn(`[Watchtower Selector] Live 24h IG count fallback for ${page?.handle}: ${e.message}`);
+    return fallback;
+  }
+}
+
+/**
+ * Per-Account Latest-5 Dual-Lane Selector:
+ * 1. For each tracked source account, inspects its latest 5 unposted Posts/Carousels AND latest 5 unposted Reels.
+ * 2. Keeps Posts and Reels in separate lanes so Carousels never starve Reels (and vice versa).
+ * 3. Interleaves both lanes starting with whichever format is currently behind in the live 24h IG count,
+ *    while rotating across source accounts so every tracked page's new drops get mirrored promptly.
+ */
+function selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts = { posts24h: 0, reels24h: 0 }, maxPerAccountPerFormat = 5) {
+  const byAccountPosts = new Map();
+  const byAccountReels = new Map();
+
+  for (const cand of scoredCandidates) {
+    const inferredType = String(cand.media_type || (String(cand.url || '').includes('/reel/') ? 'reel' : 'image')).toLowerCase();
+    const isReel = inferredType === 'reel' || inferredType === 'video';
+    const acct = String(cand.source_username || 'unknown').toLowerCase();
+    const bucketMap = isReel ? byAccountReels : byAccountPosts;
+    if (!bucketMap.has(acct)) bucketMap.set(acct, []);
+    bucketMap.get(acct).push({ ...cand, media_type: inferredType, isReel });
+  }
+
+  // Keep only each account's latest 5 per format, sorted newest-first
+  const buildRoundRobinLane = (bucketMap) => {
+    const queues = [];
+    for (const [, list] of bucketMap.entries()) {
+      list.sort((a, b) => b.postTimeMs - a.postTimeMs);
+      queues.push(list.slice(0, maxPerAccountPerFormat));
+    }
+    // Sort accounts by their newest item's timestamp so the freshest breaking drop goes first
+    queues.sort((a, b) => (b[0]?.postTimeMs || 0) - (a[0]?.postTimeMs || 0));
+
+    const merged = [];
+    for (let rank = 0; rank < maxPerAccountPerFormat; rank++) {
+      const roundItems = [];
+      for (const q of queues) {
+        if (q[rank]) roundItems.push(q[rank]);
+      }
+      roundItems.sort((a, b) => b.postTimeMs - a.postTimeMs);
+      merged.push(...roundItems);
+    }
+    return merged;
+  };
+
+  const postLane = buildRoundRobinLane(byAccountPosts);
+  const reelLane = buildRoundRobinLane(byAccountReels);
+
+  const winners = [];
+  const pickedIds = new Set();
+  const usedCreators = new Set();
+
+  const pickNextFromLane = (lane, preferNewCreator = true) => {
+    if (preferNewCreator) {
+      const freshCreator = lane.find(c => !pickedIds.has(c.id) && !usedCreators.has(String(c.source_username || '').toLowerCase()));
+      if (freshCreator) return freshCreator;
+    }
+    return lane.find(c => !pickedIds.has(c.id)) || null;
+  };
+
+  // Start with whichever format is behind in the last 24 hours (guarantees Reels & Posts stay balanced!)
+  let nextLaneIsReel = (liveCounts.reels24h || 0) <= (liveCounts.posts24h || 0);
+
+  while (winners.length < allowedCount) {
+    const primaryLane = nextLaneIsReel ? reelLane : postLane;
+    const secondaryLane = nextLaneIsReel ? postLane : reelLane;
+
+    let chosen = pickNextFromLane(primaryLane, true) || pickNextFromLane(secondaryLane, true);
+    if (!chosen) break;
+
+    chosen.selection_tier = chosen.isFresh ? 'fresh' : 'reservoir_fallback';
+    winners.push(chosen);
+    pickedIds.add(chosen.id);
+    const creator = String(chosen.source_username || '').toLowerCase();
+    if (creator) usedCreators.add(creator);
+
+    nextLaneIsReel = !nextLaneIsReel;
+  }
+
+  return {
+    winners,
+    selectedPosts: winners.filter(w => !w.isReel).length,
+    selectedReels: winners.filter(w => w.isReel).length,
+    availableLatestPosts: postLane.length,
+    availableLatestReels: reelLane.length
+  };
+}
 
 /**
  * OmniStudio v7 — Watchtower Content Selector & Peak Traffic Windows Engine
@@ -142,10 +274,18 @@ async function evaluateAndSelectPosts(options = {}) {
   console.log(`[Watchtower Selector] ⏱️ Peak Windows Active: ${windowStatus.activeWindow ? windowStatus.activeWindow.name : 'None (Outside Peak Windows)'} | 24/7 Mode: ${is247 ? 'ON' : 'OFF'} | Time: ${windowStatus.currentTime}`);
 
   for (const page of activePages) {
-    // 1. Check remaining daily quota
-    const todayCount = getPublishedCountToday(page.id);
+    // 1. Check remaining daily quota using BOTH SQLite DB AND live Instagram Graph API 24h Post/Reel counts
+    const dbTodayCount = getPublishedCountToday(page.id);
+    const liveCounts = page.post_mode === 'auto'
+      ? await fetchLive24hFormatCounts(page)
+      : { liveChecked: false, total24h: 0, posts24h: 0, reels24h: 0 };
+    const todayCount = Math.max(dbTodayCount, liveCounts.total24h);
     const dailyQuota = page.daily_quota || 12;
     const dailyQuotaRemaining = Math.max(0, dailyQuota - todayCount);
+
+    if (liveCounts.liveChecked) {
+      console.log(`[Watchtower Selector] 📊 Live 24h on ${page.handle}: ${liveCounts.posts24h} Post(s) | ${liveCounts.reels24h} Reel(s) (${todayCount}/${dailyQuota} daily cap)`);
+    }
 
     if (dailyQuotaRemaining === 0 && !isForced) {
       console.log(`[Watchtower Selector] ℹ️ Page ${page.handle} reached daily quota (${todayCount}/${dailyQuota}).`);
@@ -257,61 +397,17 @@ async function evaluateAndSelectPosts(options = {}) {
       };
     });
 
-    const tier1Fresh = scoredCandidates.filter(c => c.isFresh);
-    const tier2Reservoir = scoredCandidates.filter(c => !c.isFresh);
-
-    // Sort Tier 1 descending by true post publication time (absolute freshest first)
-    tier1Fresh.sort((a, b) => b.postTimeMs - a.postTimeMs);
-
-    // Sort Tier 2 descending by composite score (highest virality backlog first)
-    tier2Reservoir.sort((a, b) => b.compositeScore - a.compositeScore);
-
-    const winners = [];
-    const usedCreators = new Set();
-
-    // Step A: Pick top fresh reels from Tier 1 (with creator diversity)
-    for (const post of tier1Fresh) {
-      if (winners.length >= allowedCount) break;
-      const creator = (post.source_username || '').toLowerCase();
-      if (creator && usedCreators.has(creator) && tier1Fresh.length > allowedCount) {
-        continue; // Try to pick different creators
-      }
-      post.selection_tier = 'fresh';
-      winners.push(post);
-      if (creator) usedCreators.add(creator);
-    }
-
-    // Step B: If fewer than allowedCount, engage Tier 2 Reservoir Fallback (2nd/3rd ranked backlog)
-    if (winners.length < allowedCount && tier2Reservoir.length > 0) {
-      const needed = allowedCount - winners.length;
-      console.log(`[Watchtower Selector] 📦 Reservoir Fallback engaged for ${page.handle}: needed ${needed} reel(s) to hit on-time target.`);
-      
-      for (const post of tier2Reservoir) {
-        if (winners.length >= allowedCount) break;
-        const creator = (post.source_username || '').toLowerCase();
-        if (creator && usedCreators.has(creator) && tier2Reservoir.length > needed) {
-          continue; // Prioritize creators not already chosen in this window
-        }
-        post.selection_tier = 'reservoir_fallback';
-        winners.push(post);
-        if (creator) usedCreators.add(creator);
-        console.log(`[Watchtower Selector] 📦 Backlog Pick: @${post.source_username || 'creator'} #${post.shortcode} (Rank #2/3 unposted reel, age ${post.ageHours}h, score ${post.compositeScore})`);
-      }
-    }
-
-    // Fallback: If still under target and we skipped duplicate creators, relax creator diversity
-    if (winners.length < allowedCount) {
-      const remainingCandidates = scoredCandidates.filter(c => !winners.some(w => w.id === c.id));
-      for (const post of remainingCandidates) {
-        if (winners.length >= allowedCount) break;
-        post.selection_tier = post.isFresh ? 'fresh' : 'reservoir_fallback';
-        winners.push(post);
-      }
-    }
+    // 5. Per-Account Latest-5 Dual-Lane Selection (Tracks Posts & Reels separately per account and balances both!)
+    const laneSelection = selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts, 5);
+    const winners = laneSelection.winners;
 
     if (winners.length === 0) continue;
 
-    console.log(`[Watchtower Selector] 🎯 Finalized ${winners.length} winner posts for ${page.handle} (${winners.filter(w => w.selection_tier === 'fresh').length} fresh, ${winners.filter(w => w.selection_tier === 'reservoir_fallback').length} reservoir fallback)`);
+    console.log(
+      `[Watchtower Selector] 🎯 Finalized ${winners.length} winner(s) for ${page.handle}: ` +
+      `${laneSelection.selectedPosts} Post(s) + ${laneSelection.selectedReels} Reel(s) ` +
+      `(Latest-5 unposted pool: ${laneSelection.availableLatestPosts} Posts, ${laneSelection.availableLatestReels} Reels)`
+    );
 
     const adminChatId = getSetting('telegram_chat_id') || process.env.TELEGRAM_CHAT_ID || '5443723531';
     let enqueued = 0;
@@ -358,6 +454,9 @@ async function evaluateAndSelectPosts(options = {}) {
       evaluated: scoredCandidates.length,
       enqueued,
       reviewCount,
+      liveCounts,
+      selectedPosts: laneSelection.selectedPosts,
+      selectedReels: laneSelection.selectedReels,
       winners
     });
   }
@@ -367,5 +466,7 @@ async function evaluateAndSelectPosts(options = {}) {
 
 module.exports = {
   evaluateAndSelectPosts,
-  getPeakWindowStatus
+  getPeakWindowStatus,
+  fetchLive24hFormatCounts,
+  selectDualLaneLatestWinners
 };

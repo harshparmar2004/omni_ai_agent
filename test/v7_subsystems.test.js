@@ -61,7 +61,24 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
   });
 
   await t.test('4. Watchtower Selector Functionality', async () => {
+    const { selectDualLaneLatestWinners } = require('../src/agents/watchtower/selector');
     assert.equal(typeof evaluateAndSelectPosts, 'function', 'evaluateAndSelectPosts must be an exported function');
+    assert.equal(typeof selectDualLaneLatestWinners, 'function', 'selectDualLaneLatestWinners must be exported');
+
+    // Verify Per-Account Latest-5 + Separate Post/Reel balancing when Reels are behind (4 Posts, 0 Reels today)
+    const now = Date.now();
+    const mockCandidates = [
+      { id: 1, source_username: 'technology', media_type: 'carousel', shortcode: 'P1', postTimeMs: now - 1000, isFresh: true },
+      { id: 2, source_username: 'evolving.ai', media_type: 'carousel', shortcode: 'P2', postTimeMs: now - 2000, isFresh: true },
+      { id: 3, source_username: 'theaifocus', media_type: 'reel', shortcode: 'R1', postTimeMs: now - 3000, isFresh: true },
+      { id: 4, source_username: 'artificialintelligenceee', media_type: 'reel', shortcode: 'R2', postTimeMs: now - 4000, isFresh: true }
+    ];
+    const picked = selectDualLaneLatestWinners(mockCandidates, 4, { posts24h: 4, reels24h: 0 }, 5);
+    assert.equal(picked.winners.length, 4, 'Should pick all 4 balanced slots');
+    assert.equal(picked.winners[0].isReel, true, 'Must prioritize Reel first when reels24h <= posts24h');
+    assert.equal(picked.selectedReels, 2, 'Must select 2 Reels');
+    assert.equal(picked.selectedPosts, 2, 'Must select 2 Posts');
+    assert.equal(new Set(picked.winners.map(w => w.source_username)).size, 4, 'Must cover all 4 distinct source accounts');
   });
 
   await t.test('5. Shared Publishing Core Job Queue Operations', async () => {

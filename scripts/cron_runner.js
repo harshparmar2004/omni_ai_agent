@@ -80,7 +80,7 @@ async function main() {
       { slug: 'gta6', name: 'GTA 6 Updates 007', handle: '@gta6_updates_007', ig_user_id: process.env.IG_USER_ID || '29662149860039587', access_token: process.env.META_ACCESS_TOKEN || '', default_hashtags: '#gta6 #gtavi #rockstargames #vicecity #gta6leaks', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
       { slug: 'movies', name: 'Movie Recommendations', handle: '@movie_series_365', ig_user_id: process.env.MOVIE_IG_USER_ID || '29048404444808513', access_token: process.env.MOVIE_META_ACCESS_TOKEN || '', default_hashtags: '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
       { slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', ig_user_id: process.env.CLUBBING_IG_USER_ID || '29109331262052643', access_token: process.env.CLUBBING_CULT_META_ACCESS_TOKEN || process.env.CLUBBING_META_ACCESS_TOKEN || '', default_hashtags: '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult', post_mode: 'review', daily_quota: 7, posts_per_cycle: 1, min_spacing_minutes: 90 },
-      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || FALLBACK_CULT_TOKEN, default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay', post_mode: 'auto', daily_quota: 24, posts_per_cycle: 3, min_spacing_minutes: 15 }
+      { slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', ig_user_id: process.env.CULT_INFO_IG_USER_ID || '17841462998491309', access_token: process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || FALLBACK_CULT_TOKEN, default_hashtags: '#cultinformation #ai #tech #breakdown #videoessay', post_mode: 'auto', daily_quota: 24, posts_per_cycle: 4, min_spacing_minutes: 10 }
     ];
 
     for (const p of defaultPages) {
@@ -107,8 +107,8 @@ async function main() {
       ig_user_id: process.env.CULT_INFO_IG_USER_ID || process.env.CULT_INFORMATION_IG_USER_ID || cultPage.ig_user_id || '17841462998491309',
       post_mode: 'auto',
       daily_quota: 24,
-      posts_per_cycle: 3,
-      min_spacing_minutes: 15,
+      posts_per_cycle: 4,
+      min_spacing_minutes: 10,
       access_token: cultToken
     });
     const existingCultSources = getSourceAccounts({ pageId: cultPage.id });
@@ -135,7 +135,7 @@ async function main() {
     setSetting('peak_windows_enabled', 'true');
     setSetting('watchtower_247_mode', 'true');
     pages = getPages({ isActiveOnly: true });
-    console.log(`⚡ [Cult Information Auto-Pilot] Armed 24/7 for ${cultPage.handle}: mode=auto, quota=24/day (3/cycle), 24/7=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
+    console.log(`⚡ [Cult Information Auto-Pilot] Armed 24/7 for ${cultPage.handle}: mode=auto, quota=24/day (4/cycle), 24/7=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
   }
 
   // Safe housekeeping: Expire stale queued jobs (>12h old) and stale discoveries (>24h old)
@@ -247,20 +247,22 @@ async function main() {
         const pageObj = pages.find(p => p.id === wp.pageId) || { handle: wp.handle, name: 'Connected Channel' };
         const topKindLabel = topW.media_type === 'carousel' ? 'Carousel Post' : (topW.media_type === 'image' ? 'Post' : 'Reel');
         const topSourceUrl = topW.url || `https://www.instagram.com/${topW.media_type === 'reel' ? 'reel' : 'p'}/${topW.shortcode}/`;
+        const livePosts = wp.liveCounts?.posts24h ?? 0;
+        const liveReels = wp.liveCounts?.reels24h ?? 0;
+        const liveTotal = wp.liveCounts?.total24h ?? (livePosts + liveReels);
+        const queuedList = wp.winners
+          .map(w => `• <b>${w.isReel ? '🎬 Reel' : '🖼️ Post'}</b> from <code>@${w.source_username || 'source'}</code> (<code>#${w.shortcode}</code>)`)
+          .join('\n');
         try {
           await notifier.sendTelegramMessage(
             adminChatId,
-            `🛰️ <b>Agent 2: Watchtower Pipeline Engaged</b>\n\n` +
-            `📊 <b>Surveillance Summary:</b>\n` +
-            `• Monitored Sources Checked: <b>${sourcesCount} accounts</b>\n` +
-            `• Fresh Posts & Reels Ingested: <b>+${newReelsCount} items</b>\n` +
-            `• Target Audience Window: <b>${windowStatus.activeWindow ? windowStatus.activeWindow.name : 'Peak Wave'}</b>\n\n` +
-            `🎯 <b>Finalized ${topKindLabel} to Post:</b>\n` +
-            `• Destination: <b>${pageObj.handle}</b> (${pageObj.name})\n` +
-            `• Source ${topKindLabel}: <a href="${topSourceUrl}">${topSourceUrl}</a>\n` +
-            `• Source ID: <code>#${topW.shortcode}</code>\n` +
-            `• Virality Composite Score: <b>${topW.compositeScore || 'High'}</b>\n\n` +
-            `⏳ <i>Pipeline active: Applying bespoke ${topKindLabel.toLowerCase()} algorithm, generating AI hook, and publishing to Feed + Story...</i>`
+            `🛰️ <b>Agent 2: Watchtower 24/7 Pipeline Engaged</b>\n\n` +
+            `📊 <b>Live 24h on ${pageObj.handle}:</b> <b>${livePosts} Posts</b> | <b>${liveReels} Reels</b> (<b>${liveTotal}/${pageObj.daily_quota || 24}</b> daily cap)\n` +
+            `🔍 <b>Sources Checked:</b> ${sourcesCount} accounts (+${newReelsCount} fresh items)\n\n` +
+            `🎯 <b>Queued This Cycle (${wp.selectedPosts || 0} Post(s) + ${wp.selectedReels || 0} Reel(s)):</b>\n` +
+            `${queuedList}\n\n` +
+            `🔗 <b>Lead ${topKindLabel}:</b> <a href="${topSourceUrl}">${topSourceUrl}</a>\n` +
+            `⏳ <i>Applying bespoke Post & Reel algorithms and publishing to Feed + Cult-Blur Story...</i>`
           );
         } catch (e) {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
