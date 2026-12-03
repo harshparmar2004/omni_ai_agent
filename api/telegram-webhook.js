@@ -562,7 +562,7 @@ async function handler(req, res) {
       `<b>🛰️ Agent 2 (Watchtower 24/7 Surveillance):</b>\n` +
       `• Monitors competitors and auto-publishes 7 viral reels/day at peak IST times.\n\n` +
       `<b>📋 Commands:</b>\n` +
-      `• <code>/tracking</code> — Check all pipelines & immediately start 24/7 tracking + publishing\n` +
+      `• <code>/track</code> (or <code>/tracking</code>) — Track all pages' top 5 Posts &amp; Reels (≤5h priority) &amp; run pipeline now\n` +
       `• <code>/post</code> — Trigger competitor scan & publish winner immediately\n` +
       `• <code>/post force</code> — Force publish immediately even if outside peak window\n` +
       `• <code>/pages</code> — View all 4 connected accounts & daily quotas\n` +
@@ -629,7 +629,7 @@ async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  if (text.startsWith('/tracking')) {
+  if (/^\/track(?:ing)?(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
     const tokens = getGitHubDispatchTokens();
     const forceNew = text.toLowerCase().includes('force');
 
@@ -715,17 +715,17 @@ async function handler(req, res) {
 
     await sendTelegram(
       chatId,
-      `🛰️ <b>/tracking — All Pipelines Checked &amp; Activated</b>\n\n` +
+      `🛰️ <b>/track — All Pipelines Checked &amp; Activated</b>\n\n` +
       `📊 <b>Live 24h on @cult_information:</b>\n${liveStatsLine}\n\n` +
-      `🎯 <b>Tracked Sources (Latest-5 Posts &amp; Reels Each):</b>\n` +
+      `🎯 <b>Tracked Pages (Top-5 Posts &amp; Reels Each | 🔥 ≤5h Priority):</b>\n` +
       `• <code>@technology</code> • <code>@evolving.ai</code>\n` +
       `• <code>@artificialintelligenceee</code> • <code>@theaifocus</code>\n\n` +
       `⚙️ <b>Cloud Watchtower Pipeline:</b>\n` +
       `• Last Run: ${lastRunLine}\n` +
       `• Status: ${actionLine}\n\n` +
-      `⏳ <i>Checking each source's latest 5 Posts &amp; Reels, balancing formats, and publishing live to Feed + Cult-Blur Story!</i>`
+      `⏳ <i>Scanning all pages' main grids &amp; /reels/ tabs now, prioritizing fresh ≤5h Reels &amp; Posts first!</i>`
     );
-    return res.status(200).json({ ok: true, command: 'tracking' });
+    return res.status(200).json({ ok: true, command: 'track' });
   }
 
   if (text.startsWith('/post') || text.startsWith('/scan') || text.startsWith('/watchtower')) {

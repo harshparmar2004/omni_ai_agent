@@ -44,16 +44,18 @@ function updateReservoir(username, urls) {
     const existing = current[key] || [];
     const merged = [...new Set([...urls, ...existing])];
 
-    // Sort descending by true Instagram snowflake publication time
-    merged.sort((a, b) => {
+    const byTimeDesc = (a, b) => {
       const scA = (a.match(/\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/) || [])[1] || '';
       const scB = (b.match(/\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/) || [])[1] || '';
       const tA = shortcodeToTimestamp(scA)?.date?.getTime() || 0;
       const tB = shortcodeToTimestamp(scB)?.date?.getTime() || 0;
       return tB - tA;
-    });
+    };
 
-    current[key] = merged.slice(0, 15); // Keep top 15 freshest shortcodes
+    // Preserve BOTH freshest Posts AND freshest Reels separately so Carousels never evict Reels!
+    const reelUrls = merged.filter(u => /\/reel\//i.test(u)).sort(byTimeDesc).slice(0, 8);
+    const postUrls = merged.filter(u => !/\/reel\//i.test(u)).sort(byTimeDesc).slice(0, 8);
+    current[key] = [...new Set([...reelUrls, ...postUrls])].sort(byTimeDesc);
     fs.writeFileSync(p, JSON.stringify(current, null, 2), 'utf8');
   } catch (e) {
     console.warn(`[Watchtower Guest Reader] Could not update reservoir: ${e.message}`);
@@ -179,19 +181,28 @@ function readSourcePosts(username, limit = 6) {
         }
       }
 
-      // Sort candidatePosts strictly by Snowflake timestamp descending (newest first)
-      candidatePosts.sort((a, b) => {
+      // Sort candidatePosts strictly by Snowflake timestamp descending AND guarantee separate Top-N Posts + Top-N Reels slots
+      // so high-volume Carousel pages NEVER slice Reels off before scanner.js receives them!
+      const byPostedDesc = (a, b) => {
         const tA = new Date(a.postedAt || 0).getTime();
         const tB = new Date(b.postedAt || 0).getTime();
         return tB - tA;
-      });
+      };
+      const isReelCandidate = (item) => {
+        const mt = String(item?.mediaType || '').toLowerCase();
+        return mt === 'reel' || mt === 'video' || /\/reel\//i.test(String(item?.url || ''));
+      };
+      const perLaneLimit = Math.max(5, Math.ceil((limit || 10) / 2));
+      const topReels = candidatePosts.filter(isReelCandidate).sort(byPostedDesc).slice(0, perLaneLimit);
+      const topPosts = candidatePosts.filter(p => !isReelCandidate(p)).sort(byPostedDesc).slice(0, perLaneLimit);
+      const balancedPosts = [...topReels, ...topPosts].sort(byPostedDesc);
 
       return resolve({
         success: true,
         username: cleanUser,
         followers: data?.followers || 'N/A',
         postsCount: data?.posts_count || 'N/A',
-        posts: candidatePosts.slice(0, limit)
+        posts: balancedPosts
       });
     });
   });

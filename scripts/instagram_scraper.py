@@ -308,17 +308,21 @@ async def scrape_profile(username, url):
             reels_target = f"https://www.instagram.com/{username}/reels/"
             sys.stderr.write(f"[Scraper] Scanning reels tab to capture Reels alongside Posts: {reels_target}...\n")
             try:
-                await page.goto(reels_target, timeout=20000, wait_until="domcontentloaded")
-                await page.wait_for_timeout(2000)
+                await page.goto(reels_target, timeout=25000, wait_until="domcontentloaded")
+                # Actively wait for /reel/ cards to hydrate (fixed 2s sleep often returned 0-1 reels on slower loads)
+                try:
+                    await page.wait_for_selector('a[href*="/reel/"]', timeout=6500)
+                except Exception:
+                    await page.wait_for_timeout(3200)
                 try:
                     await page.keyboard.press("Escape")
-                    await page.wait_for_timeout(250)
+                    await page.wait_for_timeout(300)
                     await page.evaluate("""() => {
                         document.querySelectorAll('div[role="dialog"]').forEach(d => d.remove());
                         document.body.style.overflow = 'auto';
                     }""")
-                    await page.mouse.wheel(0, 350)
-                    await page.wait_for_timeout(600)
+                    await page.mouse.wheel(0, 480)
+                    await page.wait_for_timeout(1200)
                 except Exception:
                     pass
                 reels_dom = await page.evaluate(r"""() => {
@@ -372,13 +376,16 @@ async def scrape_profile(username, url):
             # Sort descending by media_id (highest media_id is strictly the newest post/reel)
             enriched_candidates.sort(key=lambda x: x["media_id"], reverse=True)
 
-            # Keep Posts/Carousels and Reels in SEPARATE guaranteed slots (up to 8 newest Posts + 6 newest Reels)
-            # so high-volume Carousel pages NEVER push Reels off the returned list!
+            # Keep Posts/Carousels and Reels in SEPARATE guaranteed slots (up to 6 newest Posts + 6 newest Reels)
+            # strictly prioritizing items posted within the last 5 hours first, then newest overall!
             all_posts = [c for c in enriched_candidates if c["media_type"] != "reel"]
             all_reels = [c for c in enriched_candidates if c["media_type"] == "reel"]
 
-            fresh_posts = [c for c in all_posts if c["age_hours"] <= 72.0][:8] or all_posts[:5]
-            fresh_reels = [c for c in all_reels if c["age_hours"] <= 168.0][:6] or all_reels[:5]
+            fresh_posts_5h = [c for c in all_posts if c["age_hours"] <= 5.0]
+            fresh_reels_5h = [c for c in all_reels if c["age_hours"] <= 5.0]
+
+            fresh_posts = all_posts[:6]
+            fresh_reels = all_reels[:6]
 
             fresh_candidates = fresh_posts + fresh_reels
             fresh_candidates.sort(key=lambda x: x["media_id"], reverse=True)
@@ -392,14 +399,20 @@ async def scrape_profile(username, url):
                     "shortcode": c["shortcode"],
                     "url": f"https://www.instagram.com/{'reel' if c['media_type'] == 'reel' else 'p'}/{c['shortcode']}/",
                     "posted_at": c["posted_at"],
-                    "age_hours": round(c["age_hours"], 1),
+                    "age_hours": round(c["age_hours"], 2),
+                    "is_under_5h": c["age_hours"] <= 5.0,
                     "media_id": str(c["media_id"]),
                     "media_type": c["media_type"],
                     "kind": c["kind"]
                 }
                 for c in fresh_candidates
             ]
-            sys.stderr.write(f"[Scraper] Finished @{username}. Current URL: {page.url}. Extracted {len(fresh_posts)} posts + {len(fresh_reels)} reels (newest: {fresh_candidates[0]['shortcode'] if fresh_candidates else 'None'} [{fresh_candidates[0]['media_type'] if fresh_candidates else ''}]).\n")
+            newest_post_age = round(fresh_posts[0]["age_hours"], 1) if fresh_posts else None
+            newest_reel_age = round(fresh_reels[0]["age_hours"], 1) if fresh_reels else None
+            sys.stderr.write(
+                f"[Scraper] Finished @{username}. Extracted {len(fresh_posts)} posts ({len(fresh_posts_5h)} <=5h, newest: {newest_post_age}h) "
+                f"+ {len(fresh_reels)} reels ({len(fresh_reels_5h)} <=5h, newest: {newest_reel_age}h).\n"
+            )
 
             followers_match = re.search(r'([\d,KkMm.]+)\s+Followers', meta_desc)
             following_match = re.search(r'([\d,KkMm.]+)\s+Following', meta_desc)

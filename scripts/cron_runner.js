@@ -239,10 +239,16 @@ async function main() {
   const newReelsCount = scanResult?.newPostsCount || 0;
   const winnersByPage = (selectedWinners || []).filter(w => w.winners && w.winners.length > 0);
 
-  // Single Clean Message 1: Per-Page Discovery Report + Finalized Posts & Reels to Publish
+  // Single Clean Message 1: Per-Page Discovery Report (with <=5h freshness & newest ages) + Finalized Posts & Reels
   const perSourceLines = (scanResult?.results || []).map(r => {
     if (r.status !== 'ok') return `• <code>@${r.username}</code>: ⚠️ ${r.error || 'scrape failed'}`;
-    return `• <code>@${r.username}</code>: <b>+${r.newFeedPosts || 0} new Post(s)</b>, <b>+${r.newReels || 0} new Reel(s)</b> <i>(${r.foundPosts || 0} checked)</i>`;
+    const pAge = r.newestPostAgeHours !== null && r.newestPostAgeHours !== undefined ? `${r.newestPostAgeHours}h` : '—';
+    const rAge = r.newestReelAgeHours !== null && r.newestReelAgeHours !== undefined ? `${r.newestReelAgeHours}h` : '—';
+    return (
+      `• <code>@${r.username}</code>: ` +
+      `<b>+${r.newFeedPosts || 0} Post</b> (${r.under5hPosts || 0} ≤5h, newest ${pAge}) | ` +
+      `<b>+${r.newReels || 0} Reel</b> (${r.under5hReels || 0} ≤5h, newest ${rAge})`
+    );
   }).join('\n');
 
   if (adminChatId) {
@@ -256,7 +262,7 @@ async function main() {
         const liveReels = wp.liveCounts?.reels24h ?? 0;
         const liveTotal = wp.liveCounts?.total24h ?? (livePosts + liveReels);
         const queuedList = wp.winners
-          .map(w => `• <b>${w.isReel ? '🎬 Reel' : '🖼️ Post'}</b> from <code>@${w.source_username || 'source'}</code> (<code>#${w.shortcode}</code>)`)
+          .map(w => `• <b>${w.isReel ? '🎬 Reel' : '🖼️ Post'}</b> from <code>@${w.source_username || 'source'}</code> (<code>#${w.shortcode}</code> • ${w.isUnder5h ? '🔥 ' : ''}${w.ageHours ?? '?'}h ago)`)
           .join('\n');
         try {
           await notifier.sendTelegramMessage(

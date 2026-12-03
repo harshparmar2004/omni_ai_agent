@@ -51,7 +51,7 @@ async function scanAllSources(options = {}) {
         source: src.username
       });
 
-      const res = await readSourcePosts(src.username, options.limit || 6);
+      const res = await readSourcePosts(src.username, options.limit || 12);
 
       if (!res.success) {
         const failCount = (src.consecutive_failures || 0) + 1;
@@ -81,11 +81,29 @@ async function scanAllSources(options = {}) {
       let srcNewReels = 0;
       let srcTotalPosts = 0;
       let srcTotalReels = 0;
+      let srcUnder5hPosts = 0;
+      let srcUnder5hReels = 0;
+      let srcNewUnder5hPosts = 0;
+      let srcNewUnder5hReels = 0;
+      let newestPostAgeHours = null;
+      let newestReelAgeHours = null;
+
       for (const p of res.posts) {
         const inferredKind = String(p.mediaType || (String(p.url || '').includes('/reel/') ? 'reel' : 'image')).toLowerCase();
         const isReelItem = inferredKind === 'reel' || inferredKind === 'video';
-        if (isReelItem) srcTotalReels++;
-        else srcTotalPosts++;
+        const postedAtDate = p.postedAt ? new Date(p.postedAt) : new Date();
+        const ageHours = Math.max(0, (Date.now() - postedAtDate.getTime()) / (1000 * 60 * 60));
+        const isUnder5h = ageHours <= 5.0;
+
+        if (isReelItem) {
+          srcTotalReels++;
+          if (isUnder5h) srcUnder5hReels++;
+          if (newestReelAgeHours === null || ageHours < newestReelAgeHours) newestReelAgeHours = Math.round(ageHours * 10) / 10;
+        } else {
+          srcTotalPosts++;
+          if (isUnder5h) srcUnder5hPosts++;
+          if (newestPostAgeHours === null || ageHours < newestPostAgeHours) newestPostAgeHours = Math.round(ageHours * 10) / 10;
+        }
 
         // Check if shortcode already exists in discovered_posts or publish_jobs
         const existingDisc = getDiscoveredPostByShortcode(p.shortcode);
@@ -105,15 +123,12 @@ async function scanAllSources(options = {}) {
           continue;
         }
 
-        const postedAtDate = p.postedAt ? new Date(p.postedAt) : new Date();
-        const ageHours = (Date.now() - postedAtDate.getTime()) / (1000 * 60 * 60);
-
         const isNewSource = (src.synced_posts_count || 0) === 0;
         let postStatus = 'new';
         if (isNewSource) {
-          postStatus = ageHours <= 168 ? 'new' : 'stale';
+          postStatus = ageHours <= 48 ? 'new' : (ageHours <= 168 ? 'reservoir_buffer' : 'stale');
         } else {
-          if (ageHours <= 72) postStatus = 'new';
+          if (ageHours <= 48) postStatus = 'new';
           else if (ageHours <= 168) postStatus = 'reservoir_buffer';
           else postStatus = 'stale';
         }
@@ -129,19 +144,28 @@ async function scanAllSources(options = {}) {
           comment_count: p.comments || 0,
           view_count: p.views || 0,
           posted_at: postedAtDate.toISOString(),
-          score: 1.0,
+          score: isUnder5h ? 2.0 : 1.0,
           status: postStatus
         });
 
         if (postStatus === 'new' || postStatus === 'reservoir_buffer') {
           srcNewCount++;
-          if (isReelItem) srcNewReels++;
-          else srcNewPosts++;
+          if (isReelItem) {
+            srcNewReels++;
+            if (isUnder5h) srcNewUnder5hReels++;
+          } else {
+            srcNewPosts++;
+            if (isUnder5h) srcNewUnder5hPosts++;
+          }
           newPostsCount++;
         }
       }
 
-      console.log(`[Watchtower Scanner] ✓ @${src.username}: ${res.posts.length} checked (+${srcNewPosts} new Posts, +${srcNewReels} new Reels)`);
+      console.log(
+        `[Watchtower Scanner] ✓ @${src.username}: ${res.posts.length} checked ` +
+        `(+${srcNewPosts} new Posts, +${srcNewReels} new Reels | <=5h live: ${srcUnder5hPosts} Posts, ${srcUnder5hReels} Reels | ` +
+        `newest: Post ${newestPostAgeHours !== null ? newestPostAgeHours + 'h' : 'none'}, Reel ${newestReelAgeHours !== null ? newestReelAgeHours + 'h' : 'none'})`
+      );
 
       if (srcNewCount > 0) {
         updateSourceAccount(src.id, {
@@ -158,7 +182,13 @@ async function scanAllSources(options = {}) {
         totalReels: srcTotalReels,
         newPosts: srcNewCount,
         newFeedPosts: srcNewPosts,
-        newReels: srcNewReels
+        newReels: srcNewReels,
+        under5hPosts: srcUnder5hPosts,
+        under5hReels: srcUnder5hReels,
+        newUnder5hPosts: srcNewUnder5hPosts,
+        newUnder5hReels: srcNewUnder5hReels,
+        newestPostAgeHours,
+        newestReelAgeHours
       });
 
     } catch (err) {

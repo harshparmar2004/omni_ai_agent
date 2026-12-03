@@ -72,21 +72,30 @@ function selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts 
   for (const cand of scoredCandidates) {
     const inferredType = String(cand.media_type || (String(cand.url || '').includes('/reel/') ? 'reel' : 'image')).toLowerCase();
     const isReel = inferredType === 'reel' || inferredType === 'video';
+    const isUnder5h = Boolean(cand.isUnder5h || (typeof cand.ageHours === 'number' && cand.ageHours <= 5.0));
     const acct = String(cand.source_username || 'unknown').toLowerCase();
     const bucketMap = isReel ? byAccountReels : byAccountPosts;
     if (!bucketMap.has(acct)) bucketMap.set(acct, []);
-    bucketMap.get(acct).push({ ...cand, media_type: inferredType, isReel });
+    bucketMap.get(acct).push({ ...cand, media_type: inferredType, isReel, isUnder5h });
   }
 
-  // Keep only each account's latest 5 per format, sorted newest-first
+  // Keep only each account's latest 5 per format, strictly prioritizing <=5h breaking drops first, then newest-first
   const buildRoundRobinLane = (bucketMap) => {
     const queues = [];
     for (const [, list] of bucketMap.entries()) {
-      list.sort((a, b) => b.postTimeMs - a.postTimeMs);
+      list.sort((a, b) => {
+        if (a.isUnder5h !== b.isUnder5h) return a.isUnder5h ? -1 : 1;
+        return b.postTimeMs - a.postTimeMs;
+      });
       queues.push(list.slice(0, maxPerAccountPerFormat));
     }
-    // Sort accounts by their newest item's timestamp so the freshest breaking drop goes first
-    queues.sort((a, b) => (b[0]?.postTimeMs || 0) - (a[0]?.postTimeMs || 0));
+    // Sort accounts by breaking-5h presence first, then newest item timestamp
+    queues.sort((a, b) => {
+      const a5 = a[0]?.isUnder5h ? 1 : 0;
+      const b5 = b[0]?.isUnder5h ? 1 : 0;
+      if (a5 !== b5) return b5 - a5;
+      return (b[0]?.postTimeMs || 0) - (a[0]?.postTimeMs || 0);
+    });
 
     const merged = [];
     for (let rank = 0; rank < maxPerAccountPerFormat; rank++) {
@@ -94,7 +103,10 @@ function selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts 
       for (const q of queues) {
         if (q[rank]) roundItems.push(q[rank]);
       }
-      roundItems.sort((a, b) => b.postTimeMs - a.postTimeMs);
+      roundItems.sort((a, b) => {
+        if (a.isUnder5h !== b.isUnder5h) return a.isUnder5h ? -1 : 1;
+        return b.postTimeMs - a.postTimeMs;
+      });
       merged.push(...roundItems);
     }
     return merged;
@@ -107,39 +119,49 @@ function selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts 
   const pickedIds = new Set();
   const usedCreators = new Set();
 
-  const pickNextFromLane = (lane, preferNewCreator = true) => {
+  const pickNextFromLane = (lane, { preferNewCreator = true, onlyUnder5h = false } = {}) => {
+    const matches = (c) => !pickedIds.has(c.id) && (!onlyUnder5h || c.isUnder5h);
     if (preferNewCreator) {
-      const freshCreator = lane.find(c => !pickedIds.has(c.id) && !usedCreators.has(String(c.source_username || '').toLowerCase()));
+      const freshCreator = lane.find(c => matches(c) && !usedCreators.has(String(c.source_username || '').toLowerCase()));
       if (freshCreator) return freshCreator;
     }
-    return lane.find(c => !pickedIds.has(c.id)) || null;
+    return lane.find(matches) || null;
   };
 
   // Start with whichever format is behind in the last 24 hours (guarantees Reels & Posts stay balanced!)
   let nextLaneIsReel = (liveCounts.reels24h || 0) <= (liveCounts.posts24h || 0);
 
-  while (winners.length < allowedCount) {
-    const primaryLane = nextLaneIsReel ? reelLane : postLane;
-    const secondaryLane = nextLaneIsReel ? postLane : reelLane;
+  // Pass 1: Strictly pick <= 5h breaking drops FIRST (interleaving Reels & Posts when both have <=5h drops)
+  // Pass 2: Fill remaining slots from freshest 5h–48h pool
+  for (const onlyUnder5h of [true, false]) {
+    while (winners.length < allowedCount) {
+      const primaryLane = nextLaneIsReel ? reelLane : postLane;
+      const secondaryLane = nextLaneIsReel ? postLane : reelLane;
 
-    let chosen = pickNextFromLane(primaryLane, true) || pickNextFromLane(secondaryLane, true);
-    if (!chosen) break;
+      let chosen =
+        pickNextFromLane(primaryLane, { preferNewCreator: true, onlyUnder5h }) ||
+        pickNextFromLane(secondaryLane, { preferNewCreator: true, onlyUnder5h });
+      if (!chosen) break;
 
-    chosen.selection_tier = chosen.isFresh ? 'fresh' : 'reservoir_fallback';
-    winners.push(chosen);
-    pickedIds.add(chosen.id);
-    const creator = String(chosen.source_username || '').toLowerCase();
-    if (creator) usedCreators.add(creator);
+      chosen.selection_tier = chosen.isUnder5h ? 'breaking_5h' : (chosen.isFresh ? 'fresh_24h' : 'reservoir_48h');
+      winners.push(chosen);
+      pickedIds.add(chosen.id);
+      const creator = String(chosen.source_username || '').toLowerCase();
+      if (creator) usedCreators.add(creator);
 
-    nextLaneIsReel = !nextLaneIsReel;
+      nextLaneIsReel = !nextLaneIsReel;
+    }
   }
 
   return {
     winners,
     selectedPosts: winners.filter(w => !w.isReel).length,
     selectedReels: winners.filter(w => w.isReel).length,
+    selectedUnder5h: winners.filter(w => w.isUnder5h).length,
     availableLatestPosts: postLane.length,
-    availableLatestReels: reelLane.length
+    availableLatestReels: reelLane.length,
+    availableUnder5hPosts: postLane.filter(c => c.isUnder5h).length,
+    availableUnder5hReels: reelLane.filter(c => c.isUnder5h).length
   };
 }
 
@@ -348,16 +370,18 @@ async function evaluateAndSelectPosts(options = {}) {
     } catch (e) {}
 
     const now = Date.now();
-    const MAX_RESERVOIR_AGE_HOURS = 336; // 14 days backlog buffer for high-scoring evergreen reels
+    // Strict recency gate: align auto-publish max age (48h) with cron_runner so we NEVER waste a Reel slot queuing
+    // a 60h/133h stale reel that gets immediately rejected as expired during publishing!
+    const MAX_ELIGIBLE_AGE_HOURS = page.post_mode === 'auto' ? 48 : 168;
 
-    // Filter valid, unposted content (reels, images, carousels) within 14 days
+    // Filter valid, unposted content (reels, images, carousels) strictly within eligible freshness window
     const validCandidates = rawCandidates.filter(c => {
       if (existingShortcodes.has(c.shortcode)) return false;
 
       const parsed = shortcodeToTimestamp(c.shortcode);
       const postDate = parsed?.date || (c.posted_at ? new Date(c.posted_at) : new Date());
       const ageHours = (now - postDate.getTime()) / (1000 * 60 * 60);
-      if (ageHours > MAX_RESERVOIR_AGE_HOURS) {
+      if (ageHours > MAX_ELIGIBLE_AGE_HOURS) {
         try { updateDiscoveredPost(c.id, { status: 'stale_rejected' }); } catch (e) {}
         return false;
       }
@@ -365,24 +389,26 @@ async function evaluateAndSelectPosts(options = {}) {
     });
 
     if (validCandidates.length === 0) {
-      console.log(`[Watchtower Selector] ℹ️ Page ${page.handle} has no valid candidate posts/reels in feed or reservoir.`);
+      console.log(`[Watchtower Selector] ℹ️ Page ${page.handle} has no valid candidate posts/reels within ${MAX_ELIGIBLE_AGE_HOURS}h window.`);
       continue;
     }
 
-    // 4. Divide into 2 Tiers:
-    // Tier 1: Fresh Viral Candidates (< 24 hours old)
-    // Tier 2: Evergreen Fallback Reservoir (24h - 14d backlog buffer)
+    // 4. Divide into 3 Recency Tiers:
+    // Tier 0: Ultra-Fresh Breaking Window (<= 5 hours old) — STRICT TOP PRIORITY
+    // Tier 1: Same-Day Fresh (5h - 24h)
+    // Tier 2: Short Safety Fallback (24h - 48h)
     const scoredCandidates = validCandidates.map(c => {
       const parsed = shortcodeToTimestamp(c.shortcode);
       const postDate = parsed?.date || (c.posted_at ? new Date(c.posted_at) : new Date());
       const postTimeMs = postDate.getTime();
       const ageHours = Math.max(0, (now - postTimeMs) / (1000 * 60 * 60));
+      const isUnder5h = ageHours <= 5.0;
 
       let freshnessMultiplier = 1.0;
-      if (ageHours > 72) freshnessMultiplier = 0.35;
+      if (isUnder5h) freshnessMultiplier = 1.5;
       else if (ageHours > 24) freshnessMultiplier = 0.55;
       else if (ageHours > 12) freshnessMultiplier = 0.75;
-      else if (ageHours > 6) freshnessMultiplier = 0.9;
+      else freshnessMultiplier = 0.92;
 
       const rawEngagement = (c.like_count || 0) + ((c.comment_count || 0) * 2);
       const compositeScore = Math.round((1000000 + (postTimeMs / 1000000) + rawEngagement) * freshnessMultiplier);
@@ -393,11 +419,12 @@ async function evaluateAndSelectPosts(options = {}) {
         postTimeMs,
         ageHours: Math.round(ageHours * 10) / 10,
         compositeScore,
+        isUnder5h,
         isFresh: ageHours <= 24
       };
     });
 
-    // 5. Per-Account Latest-5 Dual-Lane Selection (Tracks Posts & Reels separately per account and balances both!)
+    // 5. Per-Account Latest-5 Dual-Lane Selection (Strictly prioritizes <=5h breaking Reels & Posts first!)
     const laneSelection = selectDualLaneLatestWinners(scoredCandidates, allowedCount, liveCounts, 5);
     const winners = laneSelection.winners;
 
@@ -406,7 +433,8 @@ async function evaluateAndSelectPosts(options = {}) {
     console.log(
       `[Watchtower Selector] 🎯 Finalized ${winners.length} winner(s) for ${page.handle}: ` +
       `${laneSelection.selectedPosts} Post(s) + ${laneSelection.selectedReels} Reel(s) ` +
-      `(Latest-5 unposted pool: ${laneSelection.availableLatestPosts} Posts, ${laneSelection.availableLatestReels} Reels)`
+      `(${laneSelection.selectedUnder5h} <=5h breaking | Pool: ${laneSelection.availableUnder5hPosts}/${laneSelection.availableLatestPosts} Posts, ` +
+      `${laneSelection.availableUnder5hReels}/${laneSelection.availableLatestReels} Reels)`
     );
 
     const adminChatId = getSetting('telegram_chat_id') || process.env.TELEGRAM_CHAT_ID || '5443723531';
