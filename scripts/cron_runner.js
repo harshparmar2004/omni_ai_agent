@@ -239,53 +239,76 @@ async function main() {
   const newReelsCount = scanResult?.newPostsCount || 0;
   const winnersByPage = (selectedWinners || []).filter(w => w.winners && w.winners.length > 0);
 
-  // Single Clean Message 1: Per-Page Discovery Report (with <=5h freshness & newest ages) + Finalized Posts & Reels
-  const perSourceLines = (scanResult?.results || []).map(r => {
-    if (r.status !== 'ok') return `• <code>@${r.username}</code>: ⚠️ ${r.error || 'scrape failed'}`;
-    const pAge = r.newestPostAgeHours !== null && r.newestPostAgeHours !== undefined ? `${r.newestPostAgeHours}h` : '—';
-    const rAge = r.newestReelAgeHours !== null && r.newestReelAgeHours !== undefined ? `${r.newestReelAgeHours}h` : '—';
-    return (
-      `• <code>@${r.username}</code>: ` +
-      `<b>+${r.newFeedPosts || 0} Post</b> (${r.under5hPosts || 0} ≤5h, newest ${pAge}) | ` +
-      `<b>+${r.newReels || 0} Reel</b> (${r.under5hReels || 0} ≤5h, newest ${rAge})`
-    );
+  // Clean, human-readable age formatter (e.g. "30m ago", "3h ago", "2d ago")
+  const formatAgeShort = (hrs) => {
+    if (hrs === null || hrs === undefined || Number.isNaN(hrs)) return 'none';
+    if (hrs < 1) return `${Math.max(1, Math.round(hrs * 60))}m ago`;
+    if (hrs < 24) return `${Math.round(hrs * 10) / 10}h ago`;
+    return `${Math.round(hrs / 24)}d ago`;
+  };
+
+  // Single Clean, Simple Per-Page Scan Summary
+  const scanRows = scanResult?.results || [];
+  const blockedCount = scanRows.filter(r => r.status !== 'ok').length;
+  const perSourceLines = scanRows.map(r => {
+    if (r.status !== 'ok') {
+      return `• <b>@${r.username}</b> — 🔒 Blocked by Instagram (needs cloud login/API key)`;
+    }
+    const newP = r.newFeedPosts || 0;
+    const newR = r.newReels || 0;
+    const u5P = r.under5hPosts || 0;
+    const u5R = r.under5hReels || 0;
+    const latestP = formatAgeShort(r.newestPostAgeHours);
+    const latestR = formatAgeShort(r.newestReelAgeHours);
+    if (u5P > 0 || u5R > 0) {
+      return `• <b>@${r.username}</b> — 🔥 <b>${u5P} Post, ${u5R} Reel</b> in last 5h (new: +${newP} Post, +${newR} Reel)`;
+    }
+    return `• <b>@${r.username}</b> — Nothing posted in last 5h (latest Post: ${latestP}, Reel: ${latestR})`;
   }).join('\n');
 
   if (adminChatId) {
     if (winnersByPage.length > 0) {
       for (const wp of winnersByPage) {
-        const topW = wp.winners[0];
         const pageObj = pages.find(p => p.id === wp.pageId) || { handle: wp.handle, name: 'Connected Channel' };
-        const topKindLabel = topW.media_type === 'carousel' ? 'Carousel Post' : (topW.media_type === 'image' ? 'Post' : 'Reel');
-        const topSourceUrl = topW.url || `https://www.instagram.com/${topW.media_type === 'reel' ? 'reel' : 'p'}/${topW.shortcode}/`;
         const livePosts = wp.liveCounts?.posts24h ?? 0;
         const liveReels = wp.liveCounts?.reels24h ?? 0;
         const liveTotal = wp.liveCounts?.total24h ?? (livePosts + liveReels);
         const queuedList = wp.winners
-          .map(w => `• <b>${w.isReel ? '🎬 Reel' : '🖼️ Post'}</b> from <code>@${w.source_username || 'source'}</code> (<code>#${w.shortcode}</code> • ${w.isUnder5h ? '🔥 ' : ''}${w.ageHours ?? '?'}h ago)`)
+          .map((w, idx) => `${idx + 1}. ${w.isReel ? '🎬 Reel' : '🖼️ Post'} from <b>@${w.source_username || 'source'}</b> (${formatAgeShort(w.ageHours)})`)
           .join('\n');
         try {
           await notifier.sendTelegramMessage(
             adminChatId,
-            `🛰️ <b>Agent 2: Watchtower 24/7 Pipeline Engaged</b>\n\n` +
-            `🔍 <b>Per-Page Scan Results (${sourcesCount} accounts):</b>\n${perSourceLines || `• +${newReelsCount} fresh items`}\n\n` +
-            `📊 <b>Live 24h on ${pageObj.handle}:</b> <b>${livePosts} Posts</b> | <b>${liveReels} Reels</b> (<b>${liveTotal}/${pageObj.daily_quota || 24}</b> daily cap)\n\n` +
-            `🎯 <b>Queued This Cycle (${wp.selectedPosts || 0} Post(s) + ${wp.selectedReels || 0} Reel(s)):</b>\n` +
+            `✅ <b>Scan Complete — Posting Now</b>\n\n` +
+            `<b>Pages Checked (${sourcesCount}):</b>\n${perSourceLines || `• Found +${newReelsCount} new items`}\n\n` +
+            `<b>Publishing to ${pageObj.handle}</b> (${livePosts} Posts, ${liveReels} Reels today — ${liveTotal}/${pageObj.daily_quota || 24}):\n` +
             `${queuedList}\n\n` +
-            `🔗 <b>Lead ${topKindLabel}:</b> <a href="${topSourceUrl}">${topSourceUrl}</a>\n` +
-            `⏳ <i>Applying bespoke Post &amp; Reel algorithms and publishing to Feed + Cult-Blur Story...</i>`
+            `⏳ <i>Editing in @cult_information theme and posting to Feed + Story...</i>`
           );
         } catch (e) {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
         }
       }
+    } else if (blockedCount > 0 && blockedCount === scanRows.length) {
+      try {
+        await notifier.sendTelegramMessage(
+          adminChatId,
+          `⚠️ <b>Instagram Blocked the Cloud Scanner (${blockedCount}/${scanRows.length} pages)</b>\n\n` +
+          `${perSourceLines}\n\n` +
+          `<b>Why:</b> Instagram blocks logged-out cloud server IPs.\n` +
+          `<b>Fix (pick any 1 in GitHub Secrets):</b>\n` +
+          `1. <code>FB_GRAPH_ACCESS_TOKEN</code> (Official Meta Business Discovery API)\n` +
+          `2. <code>APIFY_TOKEN</code> (Cloud Instagram Scraper)\n` +
+          `3. <code>INSTAGRAM_SESSION_ID</code> (Scout account login cookie)`
+        );
+      } catch (e) {}
     } else {
       try {
         await notifier.sendTelegramMessage(
           adminChatId,
-          `🛰️ <b>Agent 2: Surveillance Scan Complete</b>\n\n` +
-          `🔍 <b>Per-Page Scan Results (${sourcesCount} accounts):</b>\n${perSourceLines || `• +${newReelsCount} fresh items`}\n\n` +
-          `• Status: <i>${windowStatus.isNightBlackout && !windowStatus.is247Mode ? '🌙 Night Blackout Active' : 'All latest 5 Posts & Reels from every tracked page are already published or daily cap reached.'}</i>`
+          `✅ <b>Scan Complete — Nothing New to Post</b>\n\n` +
+          `<b>Pages Checked (${sourcesCount}):</b>\n${perSourceLines || '• All checked'}\n\n` +
+          `<i>${windowStatus.isNightBlackout && !windowStatus.is247Mode ? '🌙 Night pause active.' : 'All fresh posts & reels from these pages are already posted on @cult_information.'}</i>`
         );
       } catch (e) {}
     }

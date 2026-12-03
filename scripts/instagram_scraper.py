@@ -277,6 +277,7 @@ async def scrape_profile(username, url):
             }""")
 
             # 4. Extract from raw HTML regex fallback (both /reel/ and /p/)
+            main_final_url = page.url
             raw_html = await page.content()
             html_matches = re.findall(r'/(?:[A-Za-z0-9_.-]+/)?(reel|p)/([A-Za-z0-9_-]{9,13})', raw_html)
 
@@ -419,8 +420,22 @@ async def scrape_profile(username, url):
             posts_match = re.search(r'([\d,KkMm.]+)\s+Posts', meta_desc)
             bio_match = re.search(r':\s+"(.*)"', meta_desc, re.DOTALL)
 
+            login_wall_blocked = (
+                len(detailed_posts) == 0 and (
+                    '/accounts/login' in main_final_url
+                    or '/accounts/login' in (page.url or '')
+                    or '/challenge/' in main_final_url
+                    or 'login' in (raw_html[:3000].lower())
+                )
+            )
+            if login_wall_blocked:
+                sys.stderr.write(f"[Scraper] ⚠️ Instagram login wall blocked @{username} (URL: {main_final_url}).\n")
+
             return {
-                "success": True,
+                "success": not login_wall_blocked,
+                "blocked": login_wall_blocked,
+                "block_reason": "instagram_login_wall" if login_wall_blocked else None,
+                "current_url": main_final_url,
                 "type": "profile",
                 "username": username,
                 "url": target_url,

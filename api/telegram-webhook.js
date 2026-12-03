@@ -710,20 +710,16 @@ async function handler(req, res) {
 
     const liveTotal = livePosts24h + liveReels24h;
     const liveStatsLine = liveChecked
-      ? `• <b>${livePosts24h} Posts</b> | <b>${liveReels24h} Reels</b> (<b>${liveTotal}/24</b> daily safe cap)`
-      : '• Live Instagram count refreshing inside cloud runner';
+      ? `${livePosts24h} Posts • ${liveReels24h} Reels (${liveTotal}/24 today)`
+      : 'Checking live count...';
 
     await sendTelegram(
       chatId,
-      `🛰️ <b>/track — All Pipelines Checked &amp; Activated</b>\n\n` +
-      `📊 <b>Live 24h on @cult_information:</b>\n${liveStatsLine}\n\n` +
-      `🎯 <b>Tracked Pages (Top-5 Posts &amp; Reels Each | 🔥 ≤5h Priority):</b>\n` +
-      `• <code>@technology</code> • <code>@evolving.ai</code>\n` +
-      `• <code>@artificialintelligenceee</code> • <code>@theaifocus</code>\n\n` +
-      `⚙️ <b>Cloud Watchtower Pipeline:</b>\n` +
-      `• Last Run: ${lastRunLine}\n` +
-      `• Status: ${actionLine}\n\n` +
-      `⏳ <i>Scanning all pages' main grids &amp; /reels/ tabs now, prioritizing fresh ≤5h Reels &amp; Posts first!</i>`
+      `🚀 <b>Tracking Started</b>\n\n` +
+      `<b>Today on @cult_information:</b> ${liveStatsLine}\n` +
+      `<b>Checking 4 pages:</b> @technology, @evolving.ai, @artificialintelligenceee, @theaifocus\n` +
+      `<b>Status:</b> ${actionLine}\n\n` +
+      `⏳ <i>I'll send you a clean report in ~1–2 minutes once all 4 pages are scanned.</i>`
     );
     return res.status(200).json({ ok: true, command: 'track' });
   }

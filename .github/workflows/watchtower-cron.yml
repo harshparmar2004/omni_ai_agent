@@ -149,6 +149,9 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           COMPETITOR_ACCOUNTS: ${{ secrets.COMPETITOR_ACCOUNTS || vars.COMPETITOR_ACCOUNTS }}
           INSTAGRAM_SESSION_ID: ${{ secrets.INSTAGRAM_SESSION_ID }}
+          FB_GRAPH_ACCESS_TOKEN: ${{ secrets.FB_GRAPH_ACCESS_TOKEN || secrets.META_BUSINESS_DISCOVERY_TOKEN }}
+          FB_IG_BUSINESS_ID: ${{ secrets.FB_IG_BUSINESS_ID || secrets.CULT_INFO_IG_USER_ID || '17841462998491309' }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           FEED_BRANDING_MODE: 'frame'
           FORCE_PUBLISH: ${{ github.event.inputs.force || 'false' }}
           NODE_ENV: production
