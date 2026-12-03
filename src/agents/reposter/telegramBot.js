@@ -216,7 +216,7 @@ async function handleMessage(msg) {
   }
 
   // ── Command Handlers ─────────────────────────────────────
-  if (text.startsWith('/start') || text.startsWith('/help')) {
+  if (/^\/(?:start|help)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
     const pages = sortPages(getPages({ isActiveOnly: true }));
     const pagesListStr = pages.length > 0
       ? pages.map(p => `${getPageIcon(p)} <b>${escapeHtml(p.name)}</b> (<code>${p.handle}</code>) — Quota: ${p.daily_quota}/day`).join('\n')
@@ -310,7 +310,7 @@ async function handleMessage(msg) {
     return;
   }
 
-  if (/^\/track(?:ing)?(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
+  if (/^\/(?:start_run|track(?:ing)?)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
     setSetting('watchtower_paused', '0');
     setSetting('watchtower_247_mode', 'true');
     notifier.emitDashboardEvent('watchtower_status', { paused: false, mode247: true });

@@ -551,7 +551,7 @@ async function handler(req, res) {
   }
 
   // Handle Commands
-  if (text.startsWith('/start') || text.startsWith('/help')) {
+  if (/^\/(?:start|help)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
     await sendTelegram(
       chatId,
       `👋 <b>Welcome to OmniStudio v7 Autonomous Cloud Agent!</b>\n\n` +
@@ -560,9 +560,9 @@ async function handler(req, res) {
       `• Share any Instagram Reel or Post link here.\n` +
       `• Auto-downloads media, writes viral hook, transcodes & publishes to Feed + Story in <50s.\n\n` +
       `<b>🛰️ Agent 2 (Watchtower 24/7 Surveillance):</b>\n` +
-      `• Monitors competitors and auto-publishes 7 viral reels/day at peak IST times.\n\n` +
+      `• Monitors competitors and auto-publishes viral Posts &amp; Reels 24/7.\n\n` +
       `<b>📋 Commands:</b>\n` +
-      `• <code>/track</code> (or <code>/tracking</code>) — Track all pages' top 5 Posts &amp; Reels (≤5h priority) &amp; run pipeline now\n` +
+      `• <code>/start_run</code> or <code>/track</code> — Scan all pages' top 5 Posts &amp; Reels (≤5h priority) &amp; start posting now\n` +
       `• <code>/post</code> — Trigger competitor scan & publish winner immediately\n` +
       `• <code>/post force</code> — Force publish immediately even if outside peak window\n` +
       `• <code>/pages</code> — View all 4 connected accounts & daily quotas\n` +
@@ -629,7 +629,7 @@ async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  if (/^\/track(?:ing)?(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
+  if (/^\/(?:start_run|track(?:ing)?)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text)) {
     const tokens = getGitHubDispatchTokens();
     const forceNew = text.toLowerCase().includes('force');
 
