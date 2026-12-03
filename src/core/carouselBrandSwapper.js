@@ -698,7 +698,9 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
 
       // MODE 1B: All-White Editorial Headline below divider bar (e.g. @evolving.ai) -> Smart keyword highlighting!
       if (!dom.found || dom.satRatio < 0.006) {
-        const whiteRes = await tintAllWhiteHeadlineRegion(data, img, W, H, hy0, hy1, worker, themeAccent);
+        const whiteRes = await tintAllWhiteHeadlineRegion(
+          data, img, W, H, hy0, hy1, worker, themeAccent, options.preferredKeywords || []
+        );
         if (whiteRes.recolored) {
           ctx.putImageData(imgObj, 0, 0);
           return whiteRes;
@@ -2802,17 +2804,27 @@ function reviewEditedSlideQuality(origData, editedData, W, H, themeAccent, meta 
       // White/cream paper background pixel suddenly turned vivid theme accent?
       if (origLuma >= 180 && origChroma <= 35 && editHsl.s >= 0.48 && hueDistance(editHsl.h, themeAccent.h) <= 36) {
         // Distinguish real white-letter-on-black-card tinting from white-paper-card tinting:
-        // Check 4 cardinal neighbors 38px away in ORIGINAL image — on a white paper card, all 4 stay bright paper,
-        // whereas on bold white text over a dark news card, 38px away hits the dark backdrop!
-        let whiteNeighbors = 0;
-        for (const [dx, dy] of [[-38, 0], [38, 0], [0, -38], [0, 38]]) {
-          const nx = Math.max(0, Math.min(W - 1, x + dx));
+        // Sample a 7x7 local grid (+/-36px, step 12) in the ORIGINAL image.
+        // On a real white/cream paper card, >=72% of the local patch is bright paper and <=14% is dark backdrop.
+        // On tightly stacked bold white headlines over black, dark gaps between strokes & lines are 30-60%!
+        let brightLocal = 0;
+        let darkLocal = 0;
+        let totalLocal = 0;
+        for (let dy = -36; dy <= 36; dy += 12) {
           const ny = Math.max(0, Math.min(H - 1, y + dy));
-          const np = (ny * W + nx) * 4;
-          const nLuma = origData[np] * 0.299 + origData[np + 1] * 0.587 + origData[np + 2] * 0.114;
-          if (nLuma >= 185) whiteNeighbors++;
+          for (let dx = -36; dx <= 36; dx += 12) {
+            const nx = Math.max(0, Math.min(W - 1, x + dx));
+            const np = (ny * W + nx) * 4;
+            const nLuma = origData[np] * 0.299 + origData[np + 1] * 0.587 + origData[np + 2] * 0.114;
+            const nChroma = Math.max(origData[np], origData[np + 1], origData[np + 2]) - Math.min(origData[np], origData[np + 1], origData[np + 2]);
+            totalLocal++;
+            if (nLuma >= 185 && nChroma <= 38) brightLocal++;
+            else if (nLuma < 60) darkLocal++;
+          }
         }
-        if (whiteNeighbors === 4) whitePaperBleedPx += 4;
+        const brightFrac = brightLocal / Math.max(1, totalLocal);
+        const darkFrac = darkLocal / Math.max(1, totalLocal);
+        if (brightFrac >= 0.72 && darkFrac <= 0.14) whitePaperBleedPx += 4;
       }
     }
   }
