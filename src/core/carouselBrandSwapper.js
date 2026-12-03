@@ -284,27 +284,56 @@ const HEADLINE_POWER_WORDS = new Set([
   'NEW', 'FIRST', 'ZERO', 'REAL', 'REPLACED', 'DESIGNED', 'FURNISHED', 'VIDEO', 'EDITING',
   'FLOOR', 'PLAN', 'HOME', 'DAYS', 'HOURS', 'YEARS', 'SECONDS', 'MINUTES', 'ROCKET',
   'ENGINE', 'ENGINEERS', 'DESIGNERS', 'INTERIOR', 'MATH', 'QUESTION', 'ROASTING', 'TESTERS',
-  'BREAKING', 'SHOCKS', 'WARNS', 'LEAKED', 'LAUNCHED', 'REVEALED', 'REPLACES', 'EXPOSED',
-  'CRYPTO', 'BITCOIN', 'STOCKS', 'MONEY', 'WEALTH', 'RICH', 'MILLIONAIRE', 'TECH', 'ANIME', 'CODING'
+  'BREAKING', 'SHOCKS', 'WARNS', 'WARNED', 'WARNING', 'LEAKED', 'LAUNCHED', 'REVEALED', 'REPLACES', 'EXPOSED',
+  'CRYPTO', 'BITCOIN', 'STOCKS', 'MONEY', 'WEALTH', 'RICH', 'MILLIONAIRE', 'TECH', 'ANIME', 'CODING',
+  'ENCRYPTION', 'BREAKTHROUGH', 'BREAKTHROUGHS', 'QUANTUM', 'SECURITY', 'UPGRADES', 'COMPANIES', 'BIGGEST',
+  'CHIP', 'CHIPS', 'MODEL', 'MODELS', 'STARTUP', 'STARTUPS', 'DATA', 'CYBER', 'HACK', 'HACKED', 'PRIVACY',
+  'GOVERNMENT', 'URGENT', 'CRITICAL', 'DISCOVERY', 'DISCOVERIES', 'REVOLUTION', 'SUPERINTELLIGENCE',
+  'AUTONOMOUS', 'DRONE', 'DRONES', 'AIRCRAFT', 'SPACE', 'NUCLEAR', 'ENERGY', 'BATTERY', 'SEMICONDUCTOR'
 ]);
 
 /**
- * Selects the highest-impact 28%–38% keywords from an all-white editorial headline (e.g. @evolving.ai)
- * so they can be cleanly tinted into our destination page's theme color (#CCFF00, #FFB703, etc.).
+ * Selects an aesthetically balanced ~32-36% ratio of high-impact keywords from an all-white editorial headline
+ * (2-3 words for short headlines, 4-5 words for longer multi-line headlines, distributed evenly across lines
+ * so top, middle, and punchline lines all breathe visually without clumping!).
  */
 function selectEditorialPowerWords(words) {
   if (!Array.isArray(words) || words.length < 3) return [];
 
+  // Assign visual line index to each word using vertical bbox positions so highlights spread cleanly across lines
+  const avgH = words.reduce((s, w) => s + Math.max(12, (w.bbox?.y1 || 0) - (w.bbox?.y0 || 0)), 0) / words.length;
+  const lineCenters = [];
+  const lineOf = words.map(w => {
+    const cy = w.bbox ? (w.bbox.y0 + w.bbox.y1) / 2 : 0;
+    let found = -1;
+    for (let li = 0; li < lineCenters.length; li++) {
+      if (Math.abs(cy - lineCenters[li]) <= Math.max(18, avgH * 0.65)) {
+        found = li;
+        break;
+      }
+    }
+    if (found === -1) {
+      found = lineCenters.length;
+      lineCenters.push(cy);
+    }
+    return found;
+  });
+  const totalLines = Math.max(1, lineCenters.length);
+  const lineWordCounts = new Array(totalLines).fill(0);
+  for (const li of lineOf) lineWordCounts[li]++;
+
   const scored = words.map((w, idx) => {
-    const raw = String(w.text || '').toUpperCase().trim();
+    const orig = String(w.text || '').trim();
+    const raw = orig.toUpperCase();
     const clean = raw.replace(/[^A-Z0-9$%]/g, '');
-    const alpha = raw.replace(/[^A-Z]/g, '');
+    // Rescue OCR "Al" (sans-serif capital I misread as lowercase l) -> "AI"
+    const alpha = /^Al[.,!?:'"]?$/.test(orig) ? 'AI' : raw.replace(/[^A-Z]/g, '');
     let score = 0;
 
     if (!clean || HEADLINE_STOP_WORDS.has(alpha)) {
       score = 0;
     } else if (/[$€£₹%]|\d/.test(clean)) {
-      // Currency ($2,000), numbers (7, 3D, 100%, 4)
+      // Currency ($2,000), numbers (7, 3D, 100%, 8)
       score = 6;
     } else if (HEADLINE_POWER_WORDS.has(alpha)) {
       score = 5;
@@ -318,33 +347,73 @@ function selectEditorialPowerWords(words) {
       score = 1;
     }
 
-    return { ...w, idx, clean, alpha, score };
+    // Slight boost for punchline words on the final line (e.g. "BREAKTHROUGHS")
+    if (score >= 3 && totalLines >= 3 && lineOf[idx] === totalLines - 1) {
+      score += 1;
+    }
+
+    return { ...w, idx, lineIdx: lineOf[idx], clean, alpha, score };
   });
 
-  // Boost adjacent pairs of strong words (e.g. "ELON MUSK", "3D HOME", "AI AGENTS", "VIDEO EDITING", "7 DAYS")
+  // Boost adjacent pairs of strong words on the SAME line (e.g. "ELON MUSK", "AI AGENTS", "TECH COMPANIES", "AI BREAKTHROUGHS")
   for (let i = 0; i < scored.length - 1; i++) {
-    if (scored[i].score >= 4 && scored[i + 1].score >= 2) {
+    if (scored[i].score >= 4 && scored[i + 1].score >= 3 && scored[i].lineIdx === scored[i + 1].lineIdx) {
       scored[i].score += 1;
       scored[i + 1].score += 1;
     }
   }
 
-  const targetCount = Math.max(2, Math.min(5, Math.round(words.length * 0.30)));
+  // Proportional aesthetic target count (~33% ratio):
+  // 3-5 words -> 2 | 6-8 words -> 3 | 9-11 words -> 4 | 12-16 words -> 5 | 17+ words -> up to 6
+  const n = words.length;
+  let targetCount;
+  if (n <= 5) targetCount = 2;
+  else if (n <= 8) targetCount = 3;
+  else if (n <= 11) targetCount = 4;
+  else if (n <= 16) targetCount = 5;
+  else targetCount = Math.min(6, Math.round(n * 0.32));
+
   const ranked = [...scored]
     .filter(w => w.score >= 2)
     .sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
 
-  // Avoid highlighting 4+ consecutive words (keeps punchy editorial rhythm like "ELON MUSK ... SINGULARITY ... 7 DAYS")
   const pickedIdx = new Set();
+  const pickedPerLine = new Array(totalLines).fill(0);
   const selected = [];
-  for (const cand of ranked) {
-    if (selected.length >= targetCount) break;
-    // Check if adding cand.idx creates a run > 2 consecutive highlighted words
+
+  const canPick = (cand) => {
+    if (pickedIdx.has(cand.idx)) return false;
+    // Never create a run > 2 consecutive highlighted words
     let runLen = 1;
     for (let k = cand.idx - 1; pickedIdx.has(k); k--) runLen++;
     for (let k = cand.idx + 1; pickedIdx.has(k); k++) runLen++;
-    if (runLen > 2) continue;
+    if (runLen > 2) return false;
+    // Keep per-line ratio clean: max 2 words on multi-word lines (and don't turn an entire 3+ word line neon)
+    const lw = lineWordCounts[cand.lineIdx] || 1;
+    const maxOnLine = lw <= 2 ? 1 : Math.min(2, Math.floor(lw * 0.67));
+    if (pickedPerLine[cand.lineIdx] >= maxOnLine) return false;
+    return true;
+  };
+
+  // Pass 1 (Line-Balanced Visual Rhythm): Pick 1 strongest power word per line first across multi-line headlines
+  // so highlights flow cleanly from top -> middle -> bottom punchline instead of clumping on top lines!
+  if (totalLines >= 3) {
+    for (const cand of ranked) {
+      if (selected.length >= targetCount) break;
+      if (pickedPerLine[cand.lineIdx] > 0) continue;
+      if (!canPick(cand)) continue;
+      pickedIdx.add(cand.idx);
+      pickedPerLine[cand.lineIdx]++;
+      selected.push(cand);
+    }
+  }
+
+  // Pass 2: Fill remaining slots up to targetCount with highest-scoring power words (preserving <=2 run & per-line cap)
+  for (const cand of ranked) {
+    if (selected.length >= targetCount) break;
+    if (!canPick(cand)) continue;
     pickedIdx.add(cand.idx);
+    pickedPerLine[cand.lineIdx]++;
     selected.push(cand);
   }
 

@@ -215,7 +215,7 @@ STRICT RULES:
    - "colored_highlights" if bold editorial headline text uses colored accent words (blue, yellow, orange, etc.) over a dark/photo background.
    - "all_white_on_dark" if bold editorial headline text is all-white sitting directly on a dark/black background (e.g. Slide 2 news summary card) and should have 2-4 key words highlighted in our accent color.
    - "none" for tweets, white paper cards, memes, or plain text documents (NEVER highlight black text on white paper!).
-4. "highlightKeywords": if headlineStyle is "all_white_on_dark", pick 2 to 4 punchiest words verbatim from the white headline.`;
+4. "highlightKeywords": if headlineStyle is "all_white_on_dark", pick a balanced ~32-36% ratio of punchy words verbatim from the white headline (2-3 words for short headlines, 4-5 words spread evenly across top/middle/bottom lines for longer multi-line headlines; never highlight more than 2 consecutive words).`;
 
   const data = await callGeminiVisionJson(imagePath, prompt, 18000);
   if (!data || typeof data !== 'object') return null;
