@@ -5,7 +5,48 @@ import json
 import asyncio
 import random
 import datetime
+from urllib.parse import unquote
 from playwright.async_api import async_playwright
+
+def build_scout_cookies():
+    cookies = [
+        {"name": "ig_nrcb", "value": "1", "domain": ".instagram.com", "path": "/", "secure": True},
+        {"name": "ig_did", "value": "C8D5A1E2-F4B3-4A5C-9D8E-7B6A5C4D3E2F", "domain": ".instagram.com", "path": "/", "secure": True}
+    ]
+    scout_session = (
+        os.environ.get('INSTAGRAM_SESSION_ID')
+        or os.environ.get('IG_SESSION_ID')
+        or os.environ.get('SCOUT_SESSION_ID')
+        or os.environ.get('INSTAGRAM_SESSIONID')
+    )
+    if scout_session:
+        scout_clean = scout_session.strip().strip('"').strip("'")
+        if scout_clean.lower().startswith('sessionid='):
+            scout_clean = scout_clean.split('=', 1)[1].strip()
+        if scout_clean:
+            cookies.append({
+                "name": "sessionid",
+                "value": scout_clean,
+                "domain": ".instagram.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "None"
+            })
+            # Auto-derive ds_user_id from numeric prefix of sessionid (required by IG web GraphQL)
+            decoded = unquote(scout_clean)
+            uid_prefix = decoded.split(':', 1)[0].strip()
+            if uid_prefix.isdigit():
+                cookies.append({
+                    "name": "ds_user_id",
+                    "value": uid_prefix,
+                    "domain": ".instagram.com",
+                    "path": "/",
+                    "secure": True,
+                    "sameSite": "None"
+                })
+            return cookies, True
+    return cookies, False
 
 def shortcode_to_snowflake(sc):
     """
@@ -79,13 +120,7 @@ async def scrape_post(shortcode, url):
         )
         # Pre-seed consent & Scout Account session cookies
         try:
-            post_cookies = [
-                {"name": "ig_nrcb", "value": "1", "domain": ".instagram.com", "path": "/"},
-                {"name": "ig_did", "value": "C8D5A1E2-F4B3-4A5C-9D8E-7B6A5C4D3E2F", "domain": ".instagram.com", "path": "/"}
-            ]
-            scout_session = os.environ.get('INSTAGRAM_SESSION_ID') or os.environ.get('IG_SESSION_ID') or os.environ.get('SCOUT_SESSION_ID') or os.environ.get('INSTAGRAM_SESSIONID')
-            if scout_session:
-                post_cookies.append({"name": "sessionid", "value": scout_session.strip().strip('"').strip("'"), "domain": ".instagram.com", "path": "/"})
+            post_cookies, _ = build_scout_cookies()
             await context.add_cookies(post_cookies)
         except Exception:
             pass
@@ -180,15 +215,9 @@ async def scrape_profile(username, url):
         )
         # Pre-seed consent & Scout Account session cookies
         try:
-            profile_cookies = [
-                {"name": "ig_nrcb", "value": "1", "domain": ".instagram.com", "path": "/"},
-                {"name": "ig_did", "value": "C8D5A1E2-F4B3-4A5C-9D8E-7B6A5C4D3E2F", "domain": ".instagram.com", "path": "/"}
-            ]
-            scout_session = os.environ.get('INSTAGRAM_SESSION_ID') or os.environ.get('IG_SESSION_ID') or os.environ.get('SCOUT_SESSION_ID') or os.environ.get('INSTAGRAM_SESSIONID')
-            if scout_session:
-                scout_clean = scout_session.strip().strip('"').strip("'")
-                profile_cookies.append({"name": "sessionid", "value": scout_clean, "domain": ".instagram.com", "path": "/"})
-                sys.stderr.write("[Scraper] 🔑 Authenticated Scout Account session loaded.\n")
+            profile_cookies, has_scout = build_scout_cookies()
+            if has_scout:
+                sys.stderr.write("[Scraper] 🔑 Authenticated Scout Account session + ds_user_id loaded.\n")
             await context.add_cookies(profile_cookies)
         except Exception as ce:
             sys.stderr.write(f"[Scraper] Cookie setup note: {str(ce)}\n")
@@ -200,7 +229,10 @@ async def scrape_profile(username, url):
             target_url = f"https://www.instagram.com/{username}/"
             sys.stderr.write(f"[Scraper] Navigating to {target_url}...\n")
             await page.goto(target_url, timeout=25000, wait_until="domcontentloaded")
-            await page.wait_for_timeout(random.randint(2000, 3000))
+            try:
+                await page.wait_for_selector('a[href*="/p/"], a[href*="/reel/"]', timeout=6500)
+            except Exception:
+                await page.wait_for_timeout(random.randint(2200, 3200))
 
             # 1. Active European / Datacenter Cookie Consent Acceptor
             cookie_btn_texts = [
