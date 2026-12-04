@@ -1748,6 +1748,54 @@ function findHorizontalDividerCandidateRows(img) {
 }
 
 /**
+ * Locates the top Y edge of a bold white/bright editorial headline block in the lower half (Y = 48%..85%)
+ * so we can crop a tight un-stretched crown strip strictly ABOVE the headline (catches small centered
+ * wide-stretched brand wordmarks like @technology's tiny italic "TECHNOLOGY" sitting directly atop headlines).
+ */
+function findGiantHeadlineTopY(img) {
+  const { createCanvas } = require('@napi-rs/canvas');
+  const W = img.width;
+  const H = img.height;
+  const c = createCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0, W, H);
+  const fd = ctx.getImageData(0, 0, W, H).data;
+
+  const x0 = Math.round(W * 0.05);
+  const x1 = Math.round(W * 0.95);
+  const spanCount = Math.max(1, (x1 - x0) / 2);
+
+  const rowWhiteFrac = (y) => {
+    if (y < 0 || y >= H) return 0;
+    let whiteCols = 0;
+    const rowOff = y * W * 4;
+    for (let x = x0; x < x1; x += 2) {
+      const p = rowOff + x * 4;
+      const r = fd[p], g = fd[p + 1], b = fd[p + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max >= 210 && (max - min) <= 45) whiteCols++;
+    }
+    return whiteCols / spanCount;
+  };
+
+  for (let y = Math.round(H * 0.48); y < Math.round(H * 0.85); y += 2) {
+    if (rowWhiteFrac(y) >= 0.24) {
+      // Confirm sustained >= 24px tall bold headline block (not a thin 2px border)
+      let sustained = true;
+      for (let dy = 6; dy <= 24; dy += 6) {
+        if (rowWhiteFrac(y + dy) < 0.18) {
+          sustained = false;
+          break;
+        }
+      }
+      if (sustained) return y;
+    }
+  }
+  return -1;
+}
+
+/**
  * Detects tweet timestamps / UI chrome ("3:01 PM", "Nov 28", "1.6M Views", "Made with Grok", "imgflip.com")
  * so we NEVER mistake tweet metadata for a competitor Instagram watermark!
  */
@@ -1964,9 +2012,29 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
   zones.push(
     { name: 'top_right_corner', sx: Math.round(W * 0.54), sy: 0, sw: W - Math.round(W * 0.54), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
     { name: 'top_left_corner', sx: 0, sy: 0, sw: Math.round(W * 0.46), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
+    { name: 'top_center_strip', sx: Math.round(W * 0.18), sy: 0, sw: Math.round(W * 0.64), sh: Math.round(H * 0.085), scale: 2.6, scaleX: 2.2, scaleY: 3.5, padY: 16, isolateBright: true },
     { name: 'top_bar', sx: 0, sy: 0, sw: W, sh: Math.round(H * 0.13), scale: 2.5, isolateBright: true },
     { name: 'bottom_bar', sx: 0, sy: Math.round(H * 0.88), sw: W, sh: H - Math.round(H * 0.88), scale: 2.8, isolateBright: true }
   );
+  // Tight un-stretched headline-crown strip strictly ABOVE any giant editorial headline (catches small centered
+  // wide-stretched italic logos like @technology's tiny "TECHNOLOGY" above headlines even with no divider bar!)
+  const giantHeadTopY = findGiantHeadlineTopY(img);
+  if (giantHeadTopY > Math.round(H * 0.48)) {
+    const crownH = Math.max(44, Math.round(H * 0.046));
+    const crownSy = Math.max(0, giantHeadTopY - crownH - 4);
+    zones.push({
+      name: 'headline_crown_strip',
+      sx: Math.round(W * 0.20),
+      sy: crownSy,
+      sw: Math.round(W * 0.60),
+      sh: Math.min(H - crownSy, crownH),
+      scale: 2.8,
+      scaleX: 2.0,
+      scaleY: 3.6,
+      padY: 18,
+      isolateBright: true
+    });
+  }
   // Scan centered mid-slide band on EVERY editorial slide (strictly shielded by isEmbeddedProseWord so
   // lowercase/body prose is never touched, while any centered uppercase competitor brand mark on ANY slide is caught!)
   if (scanCenteredDivider || scanInnerDividerText) {
@@ -1977,11 +2045,18 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
 
   for (const z of zones) {
     if (z.sw < 20 || z.sh < 20) continue;
-    const outW = Math.round(z.sw * z.scale);
-    const outH = Math.round(z.sh * z.scale);
+    const scaleX = z.scaleX || z.scale;
+    const scaleY = z.scaleY || z.scale;
+    const padY = z.padY || 0;
+    const outW = Math.round(z.sw * scaleX);
+    const outH = Math.round(z.sh * scaleY) + padY * 2;
     const c = createCanvas(outW, outH);
     const ctx = c.getContext('2d');
-    ctx.drawImage(img, z.sx, z.sy, z.sw, z.sh, 0, 0, outW, outH);
+    if (padY > 0) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, outW, outH);
+    }
+    ctx.drawImage(img, z.sx, z.sy, z.sw, z.sh, 0, padY, outW, outH - padY * 2);
 
     const variants = [c.toBuffer('image/png')];
     if (z.isolateBright) {
@@ -2106,16 +2181,16 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
         let acceptedInVariant = 0;
         for (const m of found) {
           if (isTweetOrMetadataNoise(m.text)) continue;
-          if (isEmbeddedProseWord(m, words, z.name, W, H, z.scale, z.sx, z.sy)) continue;
+          if (isEmbeddedProseWord(m, words, z.name, W, H, scaleX, z.sx, z.sy)) continue;
           const mapped = {
             zone: z.name,
             text: m.text,
             score: m.score,
             bbox: {
-              x0: Math.round(z.sx + m.bbox.x0 / z.scale),
-              y0: Math.round(z.sy + m.bbox.y0 / z.scale),
-              x1: Math.round(z.sx + m.bbox.x1 / z.scale),
-              y1: Math.round(z.sy + m.bbox.y1 / z.scale)
+              x0: Math.max(0, Math.round(z.sx + m.bbox.x0 / scaleX)),
+              y0: Math.max(0, Math.round(z.sy + Math.max(0, m.bbox.y0 - padY) / scaleY)),
+              x1: Math.min(W, Math.round(z.sx + m.bbox.x1 / scaleX)),
+              y1: Math.min(H, Math.round(z.sy + Math.max(0, m.bbox.y1 - padY) / scaleY))
             }
           };
           const bh = mapped.bbox.y1 - mapped.bbox.y0;
@@ -3395,7 +3470,8 @@ const PROMO_OUTRO_PATTERNS = [
   { re: /\b(?:ai\s+|daily\s+|weekly\s+|free\s+|#?1\s+)?newsletter\b/i, weight: 4, label: 'newsletter_promo' },
   { re: /\b(?:download|get|try)\s+(?:our|the)\s+app\b|\bapp\s+store\b|\bgoogle\s+play\b/i, weight: 4, label: 'app_download_promo' },
   { re: /\bfollow\s+(?:us|for\s+more|@\w+)\b|\bturn\s+on\s+(?:post\s+)?notifications\b/i, weight: 4, label: 'follow_us_outro' },
-  { re: /\bwe\s+share\s+daily\b|\bdaily\s+updates\s+on\b|\bdaily\s+briefing\b/i, weight: 4, label: 'daily_updates_outro' },
+  { re: /\bwe\s+(?:share|bring\s+you|post|cover|deliver)\s+(?:daily|major|the\s+latest|latest|top|breaking|biggest|best|all\s+the)\s+(?:updates|news|stories)\b|\bdaily\s+updates\s+on\b|\bdaily\s+briefing\b/i, weight: 6, label: 'daily_updates_outro' },
+  { re: /\bupdates\s+happening\s+in\s+the\s+world\s+of\b|\b(?:latest|daily|major)\s+updates\s+(?:from|in)\s+the\s+(?:tech|ai|finance|business|crypto|world)\b/i, weight: 6, label: 'world_updates_outro' },
   { re: /\bnever\s+miss\s+a\s+thing\b|\bkeeping\s+you\s+ahead\b/i, weight: 3, label: 'outro_tagline' },
   { re: /\balways\s+free\b|\b100%\s+free\b|\bfree\s+(?:guide|course|ebook|prompts|toolkit)\b/i, weight: 3, label: 'free_offer_promo' },
   { re: /\b\d[\d,.]*\+?\s*(?:k|m)?\s*(?:readers|subscribers|members|followers)\b/i, weight: 3, label: 'social_proof_count' },
