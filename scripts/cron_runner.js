@@ -94,10 +94,26 @@ async function main() {
     pages = getPages({ isActiveOnly: true });
   }
 
-  // Ensure Cult Information (@cult_information) is always configured for hands-free 24/7 auto-posting
-  // tracking its 4 verified high-volume AI/Tech news pages (Posts/Carousels + Reels, up to 24/day within Meta safe cap)
+  // Organic Anti-Spam Pacing (Protects Explore/Reels reach from aggregator throttling):
+  // - 1 post per cycle (never burst 4 posts back-to-back)
+  // - 180-minute (3-hour) minimum live spacing between posts
+  // - Safe daily cap: 4/day (2 Carousels + 2 Reels, overrideable via WATCHTOWER_DAILY_QUOTA)
+  // - Night blackout ON (21:30–08:30 IST zero overnight posting; manual /track force still works anytime)
+  const SAFE_DAILY_QUOTA = Math.max(2, Math.min(12, parseInt(process.env.WATCHTOWER_DAILY_QUOTA || '4', 10) || 4));
+  const SAFE_MIN_SPACING_MINS = Math.max(60, parseInt(process.env.WATCHTOWER_MIN_SPACING_MINUTES || '180', 10) || 180);
   const CULT_AUTONOMOUS_SOURCES = ['technology', 'evolving.ai', 'artificialintelligenceee', 'theaifocus'];
   const LEGACY_CULT_SOURCES = new Set(['veritasium', 'mkbhd', 'wired', 'techinsider']);
+
+  // Ready-to-Plug Flagship Page Support:
+  // Once FLAGSHIP_META_ACCESS_TOKEN + FLAGSHIP_IG_USER_ID are set in GitHub Secrets, automatically
+  // promotes the new clean flagship page to AUTO production mode and switches @cult_information to REVIEW (Test Sandbox)!
+  const flagshipToken = (process.env.FLAGSHIP_META_ACCESS_TOKEN || '').trim();
+  const flagshipIgId = (process.env.FLAGSHIP_IG_USER_ID || '').trim();
+  const flagshipHandleRaw = (process.env.FLAGSHIP_HANDLE || '').trim();
+  const flagshipName = (process.env.FLAGSHIP_NAME || '').trim();
+  const hasFlagshipPage = flagshipToken.length > 30 && flagshipIgId.length >= 6 && !flagshipIgId.includes('PENDING');
+
+  let activeAutoPage = null;
   const cultPage = pages.find(p => p.slug === 'cult_information' || (p.handle || '').includes('cult_information'));
   if (cultPage) {
     const rawEnvToken = (process.env.CULT_INFO_META_ACCESS_TOKEN || process.env.CULT_INFORMATION_META_ACCESS_TOKEN || '').trim();
@@ -105,37 +121,80 @@ async function main() {
     const cultToken = (rawEnvToken.length > 30 ? rawEnvToken : '') || (existingDbToken.length > 30 ? existingDbToken : '') || FALLBACK_CULT_TOKEN;
     updatePage(cultPage.id, {
       ig_user_id: process.env.CULT_INFO_IG_USER_ID || process.env.CULT_INFORMATION_IG_USER_ID || cultPage.ig_user_id || '17841462998491309',
-      post_mode: 'auto',
-      daily_quota: 24,
-      posts_per_cycle: 4,
-      min_spacing_minutes: 10,
+      post_mode: hasFlagshipPage ? 'review' : 'auto',
+      daily_quota: SAFE_DAILY_QUOTA,
+      posts_per_cycle: 1,
+      min_spacing_minutes: SAFE_MIN_SPACING_MINS,
       access_token: cultToken
     });
-    const existingCultSources = getSourceAccounts({ pageId: cultPage.id });
-    for (const src of existingCultSources) {
+    if (!hasFlagshipPage) activeAutoPage = cultPage;
+  }
+
+  if (hasFlagshipPage) {
+    const cleanHandle = flagshipHandleRaw ? (flagshipHandleRaw.startsWith('@') ? flagshipHandleRaw : `@${flagshipHandleRaw}`) : '@cult_flagship';
+    const cleanSlug = cleanHandle.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || 'flagship_ai';
+    let fp = pages.find(p => p.ig_user_id === flagshipIgId || p.slug === cleanSlug || p.handle === cleanHandle);
+    if (!fp) {
+      createPage({
+        slug: cleanSlug,
+        name: flagshipName || cleanHandle.replace(/^@/, ''),
+        handle: cleanHandle,
+        ig_user_id: flagshipIgId,
+        access_token: flagshipToken,
+        default_hashtags: `#${cleanSlug} #tech #ai #knowledge #history`,
+        post_mode: 'auto',
+        daily_quota: SAFE_DAILY_QUOTA,
+        posts_per_cycle: 1,
+        min_spacing_minutes: SAFE_MIN_SPACING_MINS,
+        attribution_enabled: 0,
+        watermark_enabled: 0,
+        is_active: 1
+      });
+      pages = getPages({ isActiveOnly: true });
+      fp = pages.find(p => p.ig_user_id === flagshipIgId || p.slug === cleanSlug);
+    } else {
+      updatePage(fp.id, {
+        name: flagshipName || fp.name,
+        handle: cleanHandle,
+        ig_user_id: flagshipIgId,
+        access_token: flagshipToken,
+        post_mode: 'auto',
+        daily_quota: SAFE_DAILY_QUOTA,
+        posts_per_cycle: 1,
+        min_spacing_minutes: SAFE_MIN_SPACING_MINS,
+        is_active: 1
+      });
+    }
+    activeAutoPage = fp;
+    console.log(`🌟 [Flagship Production Mode] Armed ${cleanHandle} as primary AUTO page; @cult_information shifted to REVIEW (Test Sandbox).`);
+  }
+
+  if (activeAutoPage) {
+    const existingSources = getSourceAccounts({ pageId: activeAutoPage.id });
+    for (const src of existingSources) {
       const uname = String(src.username || '').toLowerCase().replace(/^@+/, '');
       if (LEGACY_CULT_SOURCES.has(uname) && src.is_active) {
         try { updateSourceAccount(src.id, { is_active: 0 }); } catch (_) {}
       }
     }
     for (const targetUser of CULT_AUTONOMOUS_SOURCES) {
-      const found = existingCultSources.find(s => String(s.username || '').toLowerCase().replace(/^@+/, '') === targetUser);
+      const found = existingSources.find(s => String(s.username || '').toLowerCase().replace(/^@+/, '') === targetUser);
       if (found) {
         if (!found.is_active) {
           try { updateSourceAccount(found.id, { is_active: 1 }); } catch (_) {}
         }
       } else {
         try {
-          createSourceAccount({ username: targetUser, page_id: cultPage.id, is_active: 1 });
+          createSourceAccount({ username: targetUser, page_id: activeAutoPage.id, is_active: 1 });
         } catch (_) {}
       }
     }
-    // Enable Watchtower 24/7 autonomous monitoring & auto-posting
+    // Enable safe human-paced Watchtower (Peak IST windows + Night Blackout ON, zero 24/7 bot bursts)
     setSetting('watchtower_paused', '0');
     setSetting('peak_windows_enabled', 'true');
-    setSetting('watchtower_247_mode', 'true');
+    setSetting('watchtower_247_mode', 'false');
     pages = getPages({ isActiveOnly: true });
-    console.log(`⚡ [Cult Information Auto-Pilot] Armed 24/7 for ${cultPage.handle}: mode=auto, quota=24/day (4/cycle), 24/7=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
+    console.log(`🛡️ [Organic Anti-Spam Auto-Pilot] Armed for ${activeAutoPage.handle}: quota=${SAFE_DAILY_QUOTA}/day, 1/cycle, ${SAFE_MIN_SPACING_MINS}m spacing, night-blackout=ON, sources=[${CULT_AUTONOMOUS_SOURCES.map(u => '@' + u).join(', ')}]`);
   }
 
   // Safe housekeeping: Expire stale queued jobs (>12h old) and stale discoveries (>24h old)

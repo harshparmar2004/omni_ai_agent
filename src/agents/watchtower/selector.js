@@ -18,7 +18,7 @@ const { getGraphBase } = require('../../core/tokenManager');
  * (includes both Watchtower auto-posts and manual Telegram posts, surviving cache resets).
  */
 async function fetchLive24hFormatCounts(page) {
-  const fallback = { liveChecked: false, total24h: 0, posts24h: 0, reels24h: 0 };
+  const fallback = { liveChecked: false, total24h: 0, posts24h: 0, reels24h: 0, lastPublishedAtMs: 0, minutesSinceLastPost: Infinity };
   const token = String(page?.access_token || '').trim();
   const igUserId = String(page?.ig_user_id || '').trim();
   if (!token || token.length < 30 || !igUserId || igUserId.includes('PENDING')) {
@@ -34,8 +34,19 @@ async function fetchLive24hFormatCounts(page) {
       },
       timeout: 8000
     });
-    const cutoffMs = Date.now() - (24 * 60 * 60 * 1000);
-    const recent = (res.data?.data || []).filter(item => {
+    const allItems = res.data?.data || [];
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - (24 * 60 * 60 * 1000);
+    let lastPublishedAtMs = 0;
+    for (const item of allItems) {
+      const ts = item.timestamp ? new Date(item.timestamp).getTime() : 0;
+      if (ts > lastPublishedAtMs) lastPublishedAtMs = ts;
+    }
+    const minutesSinceLastPost = lastPublishedAtMs > 0
+      ? Math.max(0, Math.round((nowMs - lastPublishedAtMs) / 60000))
+      : Infinity;
+
+    const recent = allItems.filter(item => {
       const ts = item.timestamp ? new Date(item.timestamp).getTime() : 0;
       return ts >= cutoffMs;
     });
@@ -50,7 +61,9 @@ async function fetchLive24hFormatCounts(page) {
       liveChecked: true,
       total24h: posts24h + reels24h,
       posts24h,
-      reels24h
+      reels24h,
+      lastPublishedAtMs,
+      minutesSinceLastPost
     };
   } catch (e) {
     console.warn(`[Watchtower Selector] Live 24h IG count fallback for ${page?.handle}: ${e.message}`);
@@ -306,11 +319,21 @@ async function evaluateAndSelectPosts(options = {}) {
     const dailyQuotaRemaining = Math.max(0, dailyQuota - todayCount);
 
     if (liveCounts.liveChecked) {
-      console.log(`[Watchtower Selector] 📊 Live 24h on ${page.handle}: ${liveCounts.posts24h} Post(s) | ${liveCounts.reels24h} Reel(s) (${todayCount}/${dailyQuota} daily cap)`);
+      const lastAgoStr = Number.isFinite(liveCounts.minutesSinceLastPost) ? `${liveCounts.minutesSinceLastPost}m ago` : 'none';
+      console.log(`[Watchtower Selector] 📊 Live 24h on ${page.handle}: ${liveCounts.posts24h} Post(s) | ${liveCounts.reels24h} Reel(s) (${todayCount}/${dailyQuota} daily cap | last post: ${lastAgoStr})`);
     }
 
     if (dailyQuotaRemaining === 0 && !isForced) {
       console.log(`[Watchtower Selector] ℹ️ Page ${page.handle} reached daily quota (${todayCount}/${dailyQuota}).`);
+      continue;
+    }
+
+    // 1B. Anti-Spam Live Spacing Guard: strictly enforce min_spacing_minutes against Instagram's ACTUAL last live post
+    // so accounts NEVER publish bursts back-to-back (even across fresh GitHub Actions cache resets!)
+    const minSpacingMins = Number(page.min_spacing_minutes || 0);
+    if (!isForced && minSpacingMins > 0 && liveCounts.liveChecked && liveCounts.minutesSinceLastPost < minSpacingMins) {
+      const waitMins = Math.max(1, minSpacingMins - liveCounts.minutesSinceLastPost);
+      console.log(`[Watchtower Selector] 🛡️ Anti-Spam Spacing Guard for ${page.handle}: last live post was ${liveCounts.minutesSinceLastPost}m ago (< ${minSpacingMins}m safe spacing). Waiting ~${waitMins}m to protect reach.`);
       continue;
     }
 
