@@ -5,7 +5,9 @@ const ACTIVE_FALLBACK_TG_TOKEN = '8887232624:AAGI8q912YhGLF10wfPc1EtOTR1DFzkVEkI
 const EXPECTED_WEBHOOK_URL = 'https://omni-ai-agent-tawny.vercel.app/api/telegram-webhook';
 
 async function ensureTelegramWebhookAlive() {
-  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim() || ACTIVE_FALLBACK_TG_TOKEN;
+  const rawEnv = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const isStaleRevoked = rawEnv.includes('AAEiRpeqL8bGayHVREpp57eaFc_liOfyNUE') || rawEnv.includes('AAEnLK8S434FRjtg70XMZRBZVWrg6PFgHpk');
+  const token = (rawEnv && !isStaleRevoked) ? rawEnv : ACTIVE_FALLBACK_TG_TOKEN;
   try {
     const infoRes = await axios.get(`https://api.telegram.org/bot${token}/getWebhookInfo`, { timeout: 6000 });
     const currentUrl = infoRes.data?.result?.url || '';
