@@ -781,6 +781,104 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     }
   }
 
+  // MODE 1C: Universal Dark-Card Full-Slide Theme Harmonizer (Y = 14%..98%)
+  // Catches colored headings, subheadings & swipe arrows ANYWHERE on dark editorial/infographic slides
+  // (e.g. @theaifocus orange upper heading "1. P VS NP (THE CYBERSECURITY PROBLEM)" at Y=26%..40% + ">>>" at Y=95%!)
+  const earlySlideRole = options.slideRole || 'editorial_news_card';
+  if (earlySlideRole !== 'tweet_or_meme_screenshot' && earlySlideRole !== 'text_document_prompt') {
+    const bodyY0 = Math.round(H * 0.14);
+    const bodyY1 = Math.round(H * 0.98);
+    let bodyDarkPx = 0, bodyTotalPx = 0;
+    for (let y = bodyY0; y < bodyY1; y += 4) {
+      const rowOff = y * W * 4;
+      for (let x = Math.round(W * 0.04); x < Math.round(W * 0.96); x += 4) {
+        const p = rowOff + x * 4;
+        const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+        if (luma < 45) bodyDarkPx++;
+        bodyTotalPx++;
+      }
+    }
+    const isSolidDarkEditorialCard = bodyTotalPx > 0 && (bodyDarkPx / bodyTotalPx) >= 0.62;
+
+    if (isSolidDarkEditorialCard) {
+      const darkAccentRows = [];
+      const darkRowStats = new Map();
+      for (let y = bodyY0; y < bodyY1; y += 2) {
+        let accentPx = 0, darkPx = 0, rowTotal = 0;
+        const rowOff = y * W * 4;
+        for (let x = Math.round(W * 0.02); x < Math.round(W * 0.98); x += 2) {
+          const p = rowOff + x * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const maxCh = Math.max(r, g, b);
+          const minCh = Math.min(r, g, b);
+          const chroma = maxCh - minCh;
+          const luma = r * 0.299 + g * 0.587 + b * 0.114;
+          rowTotal++;
+          if (luma < 50) darkPx++;
+          else if (chroma >= 44 && maxCh >= 100) {
+            const hsl = rgbToHsl(r, g, b);
+            if (hsl.s >= 0.34 && hueDistance(hsl.h, themeAccent.h) >= 18) {
+              accentPx++;
+            }
+          }
+        }
+        const aFrac = accentPx / Math.max(1, rowTotal);
+        const dFrac = darkPx / Math.max(1, rowTotal);
+        darkRowStats.set(y, { aFrac, dFrac });
+        // Catch both full-width headings (aFrac >= 0.05) and small colored swipe arrows/badges (aFrac >= 0.012 on >=75% pure black)
+        if ((aFrac >= 0.035 && dFrac >= 0.28) || (aFrac >= 0.010 && dFrac >= 0.72)) {
+          darkAccentRows.push(y);
+        }
+      }
+
+      // Group contiguous colored bands across the full dark card
+      const darkSpans = [];
+      for (const y of darkAccentRows) {
+        const prev = darkSpans[darkSpans.length - 1];
+        if (prev && y - prev.y1 <= 24) prev.y1 = y;
+        else darkSpans.push({ y0: y, y1: y });
+      }
+
+      let dcRecoloredPx = 0;
+      let dcLastHue = null;
+      const dcBoxes = [];
+      let dcMinY = H, dcMaxY = 0;
+      for (const sp of darkSpans) {
+        const sh = sp.y1 - sp.y0;
+        if (sh < 12 || sh > Math.round(H * 0.28)) continue;
+        const rx0 = Math.round(W * 0.01);
+        const ry0 = Math.max(bodyY0, sp.y0 - 6);
+        const rx1 = Math.round(W * 0.99);
+        const ry1 = Math.min(H, sp.y1 + 6);
+        const bandDom = findDominantHueInRegion(data, W, H, rx0, ry0, rx1, ry1);
+        if (!bandDom.found || bandDom.dominance < 0.52 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
+        const px = remapHueInBox(data, W, H, rx0, ry0, rx1, ry1, bandDom.hue, themeAccent, 54, { strictTextOnly: false });
+        if (px >= 60) {
+          dcRecoloredPx += px;
+          dcLastHue = Math.round(bandDom.hue);
+          dcBoxes.push({ x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
+          dcMinY = Math.min(dcMinY, ry0);
+          dcMaxY = Math.max(dcMaxY, ry1);
+        }
+      }
+
+      if (dcRecoloredPx >= 120) {
+        ctx.putImageData(imgObj, 0, 0);
+        return {
+          recolored: true,
+          mode: 'dark_card_full_slide_theme',
+          sourceHue: dcLastHue,
+          targetHex: themeAccent.hex,
+          recoloredPx: dcRecoloredPx,
+          blockY0: dcMinY < H ? dcMinY : bodyY0,
+          blockY1: dcMaxY > 0 ? dcMaxY : bodyY1,
+          recoloredBoxes: dcBoxes,
+          words: ['[DARK_CARD_HEADING]']
+        };
+      }
+    }
+  }
+
   // MODE 2: Universal Multi-Panel / Non-Divider Editorial Slide (works on 3-panel collages, cover cards & single photos!)
   // Scans 3 overlapping vertical bands (upper/middle/lower), groups words into tight headline lines/blocks,
   // and remaps STRICTLY inside each confirmed colored word's tight bounding box — ZERO bleed into jackets/skies/photos!
@@ -3298,9 +3396,63 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
       if (divider.found) {
         const lineEraseHalfH = Math.max(5, Math.round(6 * uiScale));
         eraseRegionCleanly(ctx, W, H, divider.lineLeftX - Math.round(6 * uiScale), divider.lineY - lineEraseHalfH, divider.lineRightX + Math.round(6 * uiScale), divider.lineY + lineEraseHalfH);
-        const tightHalfH = Math.round(16 * uiScale);
-        eraseY0 = divider.lineY - tightHalfH;
-        eraseY1 = divider.lineY + tightHalfH;
+        let topHalfH = Math.round(18 * uiScale);
+        let botHalfH = Math.round(18 * uiScale);
+
+        // Detect circular/square center emblem/avatar sitting on the divider line (e.g. @theaifocus round logo)
+        // by scanning +/-58px above & below divider.lineY inside the center logo gap for bright ring/emblem pixels!
+        const cxMid = Math.round(W / 2);
+        const badgeHalfW = Math.round(58 * uiScale);
+        const bx0 = Math.max(0, cxMid - badgeHalfW);
+        const bx1 = Math.min(W - 1, cxMid + badgeHalfW);
+        const maxBadgeHalfH = Math.round(56 * uiScale);
+        let foundTopArc = 0;
+        let foundBotArc = 0;
+        const isRingOrBadgeRow = (ry) => {
+          if (ry < 0 || ry >= H) return false;
+          let brightCenter = 0;
+          let darkEdge = 0;
+          let centerN = 0;
+          let edgeN = 0;
+          const rowOff = ry * W * 4;
+          for (let x = bx0; x <= bx1; x += 2) {
+            const p = rowOff + x * 4;
+            const r = origImgDataCopy[p], g = origImgDataCopy[p + 1], b = origImgDataCopy[p + 2];
+            const l = r * 0.299 + g * 0.587 + b * 0.114;
+            const ch = Math.max(r, g, b) - Math.min(r, g, b);
+            const distFromCenter = Math.abs(x - cxMid);
+            if (distFromCenter <= Math.round(44 * uiScale)) {
+              centerN++;
+              if (l >= 165 || ch >= 55) brightCenter++;
+            } else {
+              edgeN++;
+              if (l < 90) darkEdge++;
+            }
+          }
+          // Circular ring or centered emblem has bright/colored pixels inside +/-44px framed by darker outer edges
+          return centerN > 0 && edgeN > 0 && (brightCenter / centerN) >= 0.08 && (darkEdge / edgeN) >= 0.45;
+        };
+        for (let dy = Math.round(18 * uiScale); dy <= maxBadgeHalfH; dy += 2) {
+          if (isRingOrBadgeRow(divider.lineY - dy)) foundTopArc = dy;
+          if (isRingOrBadgeRow(divider.lineY + dy)) foundBotArc = dy;
+        }
+        // Only erase a tall center box strictly around the circular emblem (W/2 +/- 54px) so adjacent artwork
+        // left/right of the emblem (like parchment cards) stays 100% untouched, then erase the tight text strip!
+        if (foundTopArc >= Math.round(22 * uiScale) && foundBotArc >= Math.round(22 * uiScale)) {
+          const circleTopH = Math.min(maxBadgeHalfH, foundTopArc + Math.round(8 * uiScale));
+          const circleBotH = Math.min(maxBadgeHalfH, foundBotArc + Math.round(8 * uiScale));
+          const circleHalfW = Math.round(54 * uiScale);
+          eraseRegionCleanly(
+            ctx, W, H,
+            Math.max(0, cxMid - circleHalfW),
+            Math.max(0, divider.lineY - circleTopH),
+            Math.min(W, cxMid + circleHalfW),
+            Math.min(H, divider.lineY + circleBotH)
+          );
+        }
+
+        eraseY0 = Math.max(0, divider.lineY - topHalfH);
+        eraseY1 = Math.min(H, divider.lineY + botHalfH);
         if (typeof divider.gapLeftX === 'number' && typeof divider.gapRightX === 'number') {
           eraseX0 = Math.min(eraseX0, divider.gapLeftX - Math.round(6 * uiScale));
           eraseX1 = Math.max(eraseX1, divider.gapRightX + Math.round(6 * uiScale));
@@ -3551,7 +3703,8 @@ const PROMO_OUTRO_PATTERNS = [
   { re: /\b(?:save\s+this\s+post|share\s+with\s+a\s+friend|tag\s+a\s+friend|dm\s+(?:us|me)|comment\s+["']?\w+["']?\s+to\s+get)\b/i, weight: 3, label: 'engagement_cta' },
   { re: /\bjoin\s+(?:the\s+)?#?1\b|\bvisit\s+our\s+website\b|\bcheck\s+out\s+our\b|\benroll\s+now\b/i, weight: 3, label: 'join_cta' },
   { re: /\bwe\s+bring\s+you\s+(?:the\s+)?(?:latest|daily|best|biggest)\s+(?:updates|news)\b|\blatest\s+updates\s+from\s+the\s+(?:tech|ai)\b|\bupdates\s+from\s+the\s+(?:tech|ai)\s+(?:&|and)\s+(?:ai|tech)\s+world\b/i, weight: 6, label: 'brand_outro_tagline' },
-  { re: /\byour\s+daily\s+dose\s+of\b|\ball\s+things\s+ai\b|\beverything\s+(?:in\s+)?ai\b|\bstay\s+ahead\s+(?:in|of)\s+(?:ai|tech)\b|\bfollow\s+for\s+(?:daily|more)\b|\bhit\s+(?:the\s+)?follow\b|\btap\s+(?:the\s+)?link\b/i, weight: 5, label: 'page_promo_outro' }
+  { re: /\byour\s+daily\s+dose\s+of\b|\ball\s+things\s+ai\b|\beverything\s+(?:in\s+)?ai\b|\bstay\s+ahead\s+(?:in|of)\s+(?:ai|tech)\b|\bfollow\s+for\s+(?:daily|more)\b|\bhit\s+(?:the\s+)?follow\b|\btap\s+(?:the\s+)?link\b/i, weight: 5, label: 'page_promo_outro' },
+  { re: /\bnever\s+come\s+across\s+this\s+page\s+again\b|\bfollow\s+now\s+so\s+you\s+don'?t\s+miss\b|\bdon'?t\s+miss\s+what'?s\s+coming\s+next\b|\bcome\s+across\s+this\s+page\s+again\b/i, weight: 6, label: 'follow_now_outro' }
 ];
 
 /**

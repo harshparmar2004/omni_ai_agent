@@ -75,13 +75,16 @@ function cleanRawCaption(rawCaption, competitorHandles = []) {
     return '';
   });
 
-  // 2B. Strip explicit competitor handle names if passed
+  // 2B. Strip explicit competitor handle names if passed (including glued leading prefix like "evolving.aiI cannot...")
   for (const comp of competitorHandles) {
     if (comp && typeof comp === 'string' && comp.trim().length >= 3) {
       const escaped = comp.trim().replace(/^@+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      text = text.replace(new RegExp(`^\\s*@?${escaped}(?=[A-Z0-9\\s:•|\\-]|$)\\s*`, 'i'), '');
       text = text.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '');
     }
   }
+  // Strip any glued leading domain/handle prefix from known AI news pages even if sourceUsername was omitted
+  text = text.replace(/^\s*@?(?:evolving\.ai|theaifocus|artificialintelligenceee|technology)(?=[A-Z]|[\s:•|\-])\s*/i, '');
 
   // 3. Normalise multiple empty newlines & clean dangling punctuation / pipes
   text = text.replace(/^(?:view\s+)?(?:all\s+)?[\d,.]+\s+comments?$/gim, '');
