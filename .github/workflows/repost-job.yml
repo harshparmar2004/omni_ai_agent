@@ -204,6 +204,10 @@ jobs:
           DAINIK_NEWS_META_ACCESS_TOKEN: ${{ secrets.DAINIK_NEWS_META_ACCESS_TOKEN || secrets.NEWS_META_ACCESS_TOKEN }}
           NEWS_IG_USER_ID: ${{ secrets.NEWS_IG_USER_ID || secrets.DAINIK_NEWS_IG_USER_ID }}
           DAINIK_NEWS_IG_USER_ID: ${{ secrets.DAINIK_NEWS_IG_USER_ID || secrets.NEWS_IG_USER_ID }}
+          FLAGSHIP_META_ACCESS_TOKEN: ${{ secrets.FLAGSHIP_META_ACCESS_TOKEN }}
+          FLAGSHIP_IG_USER_ID: ${{ secrets.FLAGSHIP_IG_USER_ID }}
+          FLAGSHIP_HANDLE: ${{ secrets.FLAGSHIP_HANDLE || vars.FLAGSHIP_HANDLE }}
+          FLAGSHIP_NAME: ${{ secrets.FLAGSHIP_NAME || vars.FLAGSHIP_NAME }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '8887232624:AAGI8q912YhGLF10wfPc1EtOTR1DFzkVEkI' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

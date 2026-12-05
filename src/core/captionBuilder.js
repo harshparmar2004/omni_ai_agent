@@ -162,11 +162,11 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
                   page.id === 2 || String(page.id) === '2' ||
                   page.template_preset === 'cinematic' || page.brand_theme === 'cinematic_gold';
 
-  const isVideoEssay = (page.slug && (page.slug === 'cult_information' || page.slug === 'ai_curation' || /cult.*info|evolving/i.test(page.slug))) ||
+  const isVideoEssay = (page.slug && (page.slug === 'cult_information' || page.slug === 'flagship' || page.slug === 'ai_curation' || /cult.*info|evolving/i.test(page.slug))) ||
                        (page.handle && (page.handle.includes('cult_info') || page.handle.includes('cultinformation') || /cult.*info|evolving/i.test(page.handle))) ||
                        (page.name && ((/\bcult\b/i.test(page.name) && /\binfo/i.test(page.name)) || /video[- ]essay/i.test(page.name) || /editorial/i.test(page.name))) ||
                        page.template_preset === 'video_essay' || page.brand_theme === 'electric_lime' ||
-                       page.id === 4 || String(page.id) === '4';
+                       page.id === 4 || String(page.id) === '4' || page.id === 7 || String(page.id) === '7';
 
   const isNews = (page.slug && /news|breaking|bulletin|samachar|dainik/i.test(page.slug)) ||
                  (page.handle && /news|breaking|bulletin|samachar|dainik/i.test(page.handle)) ||

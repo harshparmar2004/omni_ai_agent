@@ -295,7 +295,11 @@ class JobWorkerPool {
 
       const isVideoEssay = !isInfluencerPage && page && (
         page.slug === 'cult_information' ||
+        page.slug === 'flagship' ||
+        page.id === 7 || String(page.id) === '7' ||
         page.handle?.includes('cult_information') ||
+        page.template_preset === 'video_essay' ||
+        page.brand_theme === 'electric_lime' ||
         page.content_type === 'feed_card' ||
         page.content_type === 'video-essay' ||
         page.theme === 'video_essay'

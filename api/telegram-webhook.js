@@ -187,7 +187,7 @@ async function getPagesList() {
     }
   } catch (e) {}
 
-  return [
+  const defaultPages = [
     { id: '1', slug: 'gta6', name: 'GTA 6 Updates 007', handle: '@gta6_updates_007', icon: '🎮' },
     { id: '2', slug: 'movies', name: 'Movie Series 365', handle: '@movie_series_365', icon: '🎬' },
     { id: '3', slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', icon: '🍸' },
@@ -195,10 +195,24 @@ async function getPagesList() {
     { id: '5', slug: 'cherry', name: 'Cherry', handle: '@cherry_official', icon: '🍒', page_type: 'ai_influencer', is_ai_influencer: 1 },
     { id: '6', slug: 'news', name: 'Dainik News 24', handle: '@dainik_news24', icon: '📰', template_preset: 'news_broadcast' }
   ];
+  const flagHandle = (process.env.FLAGSHIP_HANDLE || '').trim();
+  const flagName = (process.env.FLAGSHIP_NAME || '').trim();
+  if (flagHandle) {
+    const cleanFlagHandle = flagHandle.startsWith('@') ? flagHandle : `@${flagHandle}`;
+    defaultPages.unshift({
+      id: '7',
+      slug: 'flagship',
+      name: flagName || cleanFlagHandle.replace(/^@/, ''),
+      handle: cleanFlagHandle,
+      icon: '🌟',
+      template_preset: 'video_essay'
+    });
+  }
+  return defaultPages;
 }
 
 function resolveAutoTargetPage(text = '', requestedId = null) {
-  if (requestedId && ['1', '2', '3', '4', '5', '6'].includes(String(requestedId))) {
+  if (requestedId && ['1', '2', '3', '4', '5', '6', '7'].includes(String(requestedId))) {
     return String(requestedId);
   }
   const lower = (text || '').toLowerCase();

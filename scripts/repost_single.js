@@ -152,6 +152,26 @@ async function main() {
     }
   ];
 
+  // Dynamically seed Page #7 (New Flagship Page) whenever FLAGSHIP secrets are configured
+  const flagshipToken = (process.env.FLAGSHIP_META_ACCESS_TOKEN || '').trim();
+  const flagshipIgId = (process.env.FLAGSHIP_IG_USER_ID || '').trim();
+  const flagshipHandleRaw = (process.env.FLAGSHIP_HANDLE || '').trim();
+  const flagshipName = (process.env.FLAGSHIP_NAME || '').trim();
+  if (flagshipHandleRaw || flagshipIgId) {
+    const cleanFlagHandle = flagshipHandleRaw ? (flagshipHandleRaw.startsWith('@') ? flagshipHandleRaw : `@${flagshipHandleRaw}`) : '@flagship_ai';
+    const cleanTag = `#${cleanFlagHandle.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+    canonicalPages.push({
+      id: 7,
+      slug: 'flagship',
+      name: flagshipName || cleanFlagHandle.replace(/^@/, ''),
+      handle: cleanFlagHandle,
+      ig_user_id: flagshipIgId || 'PENDING_IG_USER_ID',
+      access_token: flagshipToken || 'PENDING_ACCESS_TOKEN',
+      default_hashtags: `${cleanTag} #tech #ai #knowledge #history`,
+      template_preset: 'video_essay'
+    });
+  }
+
   for (const cp of canonicalPages) {
     const existing = db.prepare('SELECT id, access_token, ig_user_id FROM pages WHERE id = ? OR slug = ?').get(cp.id, cp.slug);
     if (!existing) {

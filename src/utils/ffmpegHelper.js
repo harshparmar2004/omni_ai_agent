@@ -67,9 +67,10 @@ function resolvePageTheme(pageOrHandle, explicitTheme = null) {
     return 'movies';
   }
 
-  // 3. Editorial / Video-Essay / Cult Information Theme (e.g. Cult Information, Evolving AI)
+  // 3. Editorial / Video-Essay / Cult Information / Flagship AI Theme
   if (
     preset === 'video_essay' || preset === 'electric_lime' || preset === 'editorial' ||
+    slug === 'flagship' || combined.includes('flagship') ||
     combined.includes('cult_info') || combined.includes('cultinformation') ||
     (combined.includes('cult') && combined.includes('info')) ||
     combined.includes('evolving') || combined.includes('ai_curation') || combined.includes('tech') ||
@@ -2712,18 +2713,21 @@ async function generateEvolvingAiOverlay(handle, options = {}) {
   }
 
   const brandingDir = path.join(__dirname, '..', '..', 'public', 'branding');
+  const isActuallyCultInfo = cleanHandle.includes('cult_info') || cleanHandle.includes('cultinformation') || options.page?.slug === 'cult_information';
   const candidateAvatarPaths = [
     options.avatarPath,
     options.page?.avatar_path,
     options.page?.brand_logo_path,
     path.join(brandingDir, `${cleanHandle}_avatar.png`),
     path.join(brandingDir, `${cleanHandle}_avatar.jpg`),
-    path.join(brandingDir, 'cult_information_avatar.png'),
-    path.join(brandingDir, 'cult_information_avatar.jpg'),
-    path.join(brandingDir, 'cult_information_logo_master.png'),
-    path.join(brandingDir, 'cult_avatar.png'),
     path.join(brandingDir, `${options.page?.slug || 'page'}_avatar.png`),
-    path.join(brandingDir, `${options.page?.slug || 'page'}_avatar.jpg`)
+    path.join(brandingDir, `${options.page?.slug || 'page'}_avatar.jpg`),
+    ...(isActuallyCultInfo ? [
+      path.join(brandingDir, 'cult_information_avatar.png'),
+      path.join(brandingDir, 'cult_information_avatar.jpg'),
+      path.join(brandingDir, 'cult_information_logo_master.png'),
+      path.join(brandingDir, 'cult_avatar.png')
+    ] : [])
   ].filter(Boolean);
 
   const existingAvatarPath = candidateAvatarPaths.find(p => fs.existsSync(p));
