@@ -185,35 +185,35 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
       : (isMovie
         ? `🍿 Follow ${handle} for daily movie & series recommendations!`
         : (isVideoEssay
-          ? `🔔 Follow ${handle} for daily high-impact breakdowns & updates!`
+          ? `💡 Follow ${handle} for daily mind-blowing tech, history, untold phenomena & deep knowledge.`
           : `🔥 Follow ${handle} for daily ${pageName} leaks, map secrets & official news!`)));
 
-  // Dynamic interactive prompt to trigger comments, saves, and shares (high algorithmic weighting)
+  // Dynamic interactive prompt (omitted on Video-Essay / Cult pages to keep footer clean & anti-spam!)
   const promptIdx = Math.abs(simpleHash(bodyWithoutHashtags || 'default')) % ENGAGEMENT_PROMPTS.length;
-  const engagementPrompt = isNews
-    ? "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇"
-    : (isClubbing
-      ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
-      : (isMovie
-        ? "💬 What's your thoughts on this? Drop your reaction below 👇"
-        : (isVideoEssay
-          ? "💬 Will this change everything, or is it overhyped? Drop your thoughts below 👇"
+  const engagementPrompt = isVideoEssay
+    ? ''
+    : (isNews
+      ? "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇"
+      : (isClubbing
+        ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
+        : (isMovie
+          ? "💬 What's your thoughts on this? Drop your reaction below 👇"
           : ENGAGEMENT_PROMPTS[promptIdx])));
-  const saveShareCta = isNews
-    ? "📢 Share this update with your network to keep everyone informed! 🔔"
-    : (isClubbing
-      ? "💾 Save this reel & send to your party crew! 🔊"
-      : (isMovie
-        ? "💾 Save this reel so you don't lose it!"
-        : (isVideoEssay
-          ? "💾 Save this reel & share with someone who needs to see this! 🚀"
+  const saveShareCta = isVideoEssay
+    ? ''
+    : (isNews
+      ? "📢 Share this update with your network to keep everyone informed! 🔔"
+      : (isClubbing
+        ? "💾 Save this reel & send to your party crew! 🔊"
+        : (isMovie
+          ? "💾 Save this reel so you don't lose it!"
           : '💾 Save & share this reel with a friend who is waiting for GTA 6!')));
 
   // Collect and deduplicate hashtags (Meta Reels Algorithm: 4-5 hyper-relevant tags)
   const originalTags = extractHashtags(rawCaption);
   const defaultClubbingTags = '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult';
   const defaultMovieTags = '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies';
-  const defaultCultTags = '#cultinformation #information #culture #knowledge #curation #mustknow #explore';
+  const defaultCultTags = '#cultinformation #tech #ai #knowledge #history';
   const defaultNewsTags = '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs #speechnews';
   const defaultGtaTags = '#gta6 #gtavi #rockstargames #vicecity #gta6leaks';
   const fallbackTags = isNews ? defaultNewsTags : (isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags)));
@@ -222,7 +222,8 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
   const tagSet = new Set();
   const mergedTags = [];
 
-  for (const tag of [...defaultTags, ...originalTags]) {
+  for (const tag of [...(defaultTags.slice(0, 1)), ...originalTags, ...defaultTags.slice(1)]) {
+    if (!tag) continue;
     const lower = tag.toLowerCase();
     if (!tagSet.has(lower) && tagSet.size < 5) {
       tagSet.add(lower);
@@ -236,8 +237,8 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
   const sections = [];
   if (bodyWithoutHashtags) sections.push(bodyWithoutHashtags);
   if (engagementPrompt) sections.push(engagementPrompt);
-  sections.push(saveShareCta);
-  sections.push(followCta);
+  if (saveShareCta) sections.push(saveShareCta);
+  if (followCta) sections.push(followCta);
   if (hashtagBlock) sections.push(hashtagBlock);
 
   let finalCaption = sections.join('\n\n').trim();
@@ -246,7 +247,7 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
   if (finalCaption.length > 2200) {
     const overage = finalCaption.length - 2150;
     const truncatedBody = bodyWithoutHashtags.substring(0, Math.max(100, bodyWithoutHashtags.length - overage - 10)) + '...';
-    finalCaption = `${truncatedBody}\n\n${engagementPrompt}\n\n${saveShareCta}\n\n${followCta}\n\n${hashtagBlock}`.trim();
+    finalCaption = [truncatedBody, engagementPrompt, saveShareCta, followCta, hashtagBlock].filter(Boolean).join('\n\n').trim();
 
     if (finalCaption.length > 2200) {
       finalCaption = finalCaption.substring(0, 2197) + '...';

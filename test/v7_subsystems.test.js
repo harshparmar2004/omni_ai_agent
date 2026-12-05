@@ -220,7 +220,8 @@ test('OmniStudio v7 Subsystems Test Suite', async (t) => {
     assert.ok(details.caption, 'Should produce video-essay caption');
     assert.ok(details.hookHeadline, 'Should generate a viral hook headline');
     assert.ok(details.caption.includes('@cult_information'), 'Should include Cult Information handle');
-    assert.ok(details.caption.includes('Save this reel') || details.caption.includes('share with someone'), 'Should include save CTA');
+    assert.ok(details.caption.includes('Follow @cult_information for daily mind-blowing tech, history, untold phenomena & deep knowledge.'), 'Should include clean single-line Cult follow CTA');
+    assert.ok(!details.caption.includes('Save this reel'), 'Should omit repetitive save-CTA spam lines on Cult Information');
     assert.ok(!details.caption.includes('@nvidia'), 'Zero credits: should strip competitor handle');
 
     // 3. Cult Information 1080x1920 Video-Essay Overlay Generation with Highlighted Words

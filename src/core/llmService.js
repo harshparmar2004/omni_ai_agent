@@ -739,39 +739,34 @@ Respond ONLY with valid JSON in this exact structure:
       }
     }
 
-    const aiEngagement = isCultPage
-      ? [
-          "💬 What's your perspective on this? Drop your thoughts below 👇",
-          "💾 Save this reel & share with someone who loves deep knowledge! 🧠"
-        ].join('\n')
-      : [
-          "💬 Will this change everything, or is it overhyped? Drop your thoughts below 👇",
-          "💾 Save this reel & share with someone following the AI revolution! 🚀"
-        ].join('\n');
-
+    // Clean, anti-spam editorial footer for Cult / AI Video-Essay pages:
+    // Removes repetitive engagement-bait lines ("Drop your thoughts", "Save this reel") that trigger IG spam classifiers,
+    // leaving ONLY the concise follow line + topic-relevant hashtags (max 5).
     const aiFollowLine = isCultPage
-      ? `💡 Follow ${handle} for daily mind-bending history, untold phenomena & deep knowledge!`
-      : `🤖 Follow ${handle} for daily breakthrough AI updates & tech breakdowns!`;
+      ? `💡 Follow ${handle} for daily mind-blowing tech, history, untold phenomena & deep knowledge.`
+      : `🤖 Follow ${handle} for daily breakthrough AI updates & tech breakdowns.`;
 
     const originalTags = extractHashtags(rawCaption);
-    const defaultTagStr = page.default_hashtags || (isCultPage ? '#cultinformation #information #culture #knowledge #curation #mustknow #explore' : '#ai #technology #artificialintelligence #tech #future #innovation');
+    const defaultTagStr = page.default_hashtags || (isCultPage ? '#cultinformation #tech #ai #knowledge #deepknowledge' : '#ai #technology #tech #future #innovation');
     const defaultTags = extractHashtags(defaultTagStr);
     const nicheTags = isCultPage
-      ? ['#cultinformation', '#information', '#knowledge', '#culture', '#curation', '#mustknow']
-      : ['#ai', '#technology', '#artificialintelligence', '#tech', '#future', '#innovation'];
+      ? ['#cultinformation', '#tech', '#ai', '#knowledge', '#history']
+      : ['#ai', '#technology', '#tech', '#future', '#innovation'];
 
+    // Prioritize topic-specific original tags first (mixed with core brand tag) so hashtag blocks stay fresh per post
     const tagSet = new Set();
     const mergedTags = [];
-    for (const tag of [...nicheTags, ...defaultTags, ...originalTags]) {
+    for (const tag of [nicheTags[0], ...originalTags, ...defaultTags, ...nicheTags.slice(1)]) {
+      if (!tag) continue;
       const lower = tag.toLowerCase();
-      if (!tagSet.has(lower) && tagSet.size < 6) {
+      if (!tagSet.has(lower) && tagSet.size < 5) {
         tagSet.add(lower);
         mergedTags.push(tag);
       }
     }
     const hashtagBlock = mergedTags.join(' ');
 
-    const finalAiCaption = [aiBreakdown, aiEngagement, aiFollowLine, hashtagBlock]
+    const finalAiCaption = [aiBreakdown, aiFollowLine, hashtagBlock]
       .filter(Boolean)
       .join('\n\n')
       .trim();
