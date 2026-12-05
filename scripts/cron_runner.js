@@ -348,17 +348,23 @@ async function main() {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
         }
       }
-    } else if (blockedCount > 0 && blockedCount === scanRows.length) {
+    } else if (blockedCount >= 2 || (blockedCount > 0 && blockedCount === scanRows.length)) {
+      const hasSessionConfigured = Boolean((process.env.INSTAGRAM_SESSION_ID || '').trim());
       try {
         await notifier.sendTelegramMessage(
           adminChatId,
-          `⚠️ <b>Instagram Blocked the Cloud Scanner (${blockedCount}/${scanRows.length} pages)</b>\n\n` +
+          (hasSessionConfigured
+            ? `🔑 <b>Your INSTAGRAM_SESSION_ID Cookie Expired!</b>\n\n`
+            : `⚠️ <b>Instagram Blocked the Cloud Scanner (${blockedCount}/${scanRows.length} pages)</b>\n\n`) +
           `${perSourceLines}\n\n` +
-          `<b>Why:</b> Instagram blocks logged-out cloud server IPs.\n` +
-          `<b>Fix (pick any 1 in GitHub Secrets):</b>\n` +
-          `1. <code>FB_GRAPH_ACCESS_TOKEN</code> (Official Meta Business Discovery API)\n` +
-          `2. <code>APIFY_TOKEN</code> (Cloud Instagram Scraper)\n` +
-          `3. <code>INSTAGRAM_SESSION_ID</code> (Scout account login cookie)`
+          (hasSessionConfigured
+            ? `<b>What happened:</b> Instagram logged out or expired your scout cookie (${blockedCount}/${scanRows.length} pages hit the login wall).\n\n` +
+              `<b>Refresh in 1 minute:</b>\n` +
+              `1. Open Incognito → log into your <b>scout</b> IG account → press <code>F12</code> → <b>Application → Cookies → instagram.com</b>.\n` +
+              `2. Copy raw <code>sessionid</code> (keep <i>Show URL-decoded</i> UNCHECKED) and close Incognito without logging out.\n` +
+              `3. Update <code>INSTAGRAM_SESSION_ID</code> in <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a>, then send <code>/track</code>.`
+            : `<b>Why:</b> Instagram blocks logged-out cloud server IPs.\n` +
+              `<b>Fix:</b> Add <code>INSTAGRAM_SESSION_ID</code> (scout cookie) in <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a>.`)
         );
       } catch (e) {}
     } else {
