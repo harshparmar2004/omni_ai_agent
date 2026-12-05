@@ -1186,13 +1186,20 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     };
   }
 
-  // MODE 2A-Fallback: Universal Two-Tone Headline Row Scanner (catches blue/colored condensed headlines like
-  // "AMAZON IS TAKING THE AI CHIP" on dark editorial cards even if OCR skipped the large condensed font!)
+  // MODE 2A-Fallback: Universal Two-Tone & Stacked-Accent Headline Row Scanner
+  // Catches BOTH:
+  //   (a) mixed white + colored words on the same line (e.g. "AMAZON IS TAKING THE AI CHIP"), AND
+  //   (b) full-width all-colored headline lines sandwiched next to white headline/subtext lines on dark cards
+  //       (e.g. "8 GPUS. ONE" [white] / "SUPERCOMPUTER" [all-blue textured] / "THE NVIDIA DGX..." [white])!
   const slideRole = options.slideRole || 'editorial_news_card';
   if (slideRole !== 'tweet_or_meme_screenshot' && slideRole !== 'text_document_prompt') {
-    const scanTop = Math.round(H * 0.58);
-    const scanBot = Math.round(H * 0.90);
+    const scanTop = Math.round(H * 0.50);
+    const scanBot = Math.round(H * 0.96);
     const twoToneRows = [];
+    const solidAccentRows = [];
+    const whiteTextRows = [];
+    const rowStats = new Map();
+
     for (let y = scanTop; y < scanBot; y += 2) {
       let whitePx = 0, accentPx = 0, darkPx = 0, rowTotal = 0;
       const rowOff = y * W * 4;
@@ -1205,12 +1212,12 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         const luma = r * 0.299 + g * 0.587 + b * 0.114;
         rowTotal++;
         if (luma < 58) darkPx++;
-        else if (maxCh >= 218 && chroma <= 32) whitePx++;
-        else if (chroma >= 62 && maxCh >= 135) {
+        else if (maxCh >= 215 && chroma <= 34) whitePx++;
+        else if (chroma >= 52 && maxCh >= 120) {
           const hsl = rgbToHsl(r, g, b);
-          // Allow vivid editorial orange/gold/red highlights (chroma >= 82, S >= 0.72) while rejecting muted skin tones!
+          // Allow vivid editorial orange/gold/red/blue/cyan/purple highlights while rejecting muted skin tones!
           const isMutedWarmSkin = hsl.h >= 10 && hsl.h <= 36 && (chroma < 82 || hsl.s < 0.72);
-          if (hsl.s >= 0.45 && hueDistance(hsl.h, themeAccent.h) >= 18 && !isMutedWarmSkin) {
+          if (hsl.s >= 0.38 && hueDistance(hsl.h, themeAccent.h) >= 18 && !isMutedWarmSkin) {
             accentPx++;
           }
         }
@@ -1218,28 +1225,94 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       const wFrac = whitePx / Math.max(1, rowTotal);
       const aFrac = accentPx / Math.max(1, rowTotal);
       const dFrac = darkPx / Math.max(1, rowTotal);
+      rowStats.set(y, { wFrac, aFrac, dFrac });
+
       if (wFrac >= 0.08 && aFrac >= 0.05 && dFrac >= 0.14) {
         twoToneRows.push(y);
+      } else if (aFrac >= 0.12 && dFrac >= 0.22 && wFrac < 0.08) {
+        solidAccentRows.push(y);
+      }
+      if (wFrac >= 0.08 && dFrac >= 0.14) {
+        whiteTextRows.push(y);
       }
     }
 
-    // Group contiguous two-tone rows into horizontal headline line bands (height 26..135px)
-    const rowSpans = [];
-    for (const y of twoToneRows) {
-      const prev = rowSpans[rowSpans.length - 1];
-      if (prev && y - prev.y1 <= 10) prev.y1 = y;
-      else rowSpans.push({ y0: y, y1: y });
-    }
+    const groupRows = (rows, maxGap = 10) => {
+      const spans = [];
+      for (const y of rows) {
+        const prev = spans[spans.length - 1];
+        if (prev && y - prev.y1 <= maxGap) prev.y1 = y;
+        else spans.push({ y0: y, y1: y });
+      }
+      return spans;
+    };
+
+    // (a) Mixed white + colored rows on same line
+    const rowSpans = groupRows(twoToneRows, 10);
     for (const sp of rowSpans) {
       const sh = sp.y1 - sp.y0;
-      if (sh < 24 || sh > Math.round(H * 0.12)) continue;
+      if (sh < 24 || sh > Math.round(H * 0.145)) continue;
       const bandDom = findDominantHueInRegion(data, W, H, Math.round(W * 0.02), sp.y0, Math.round(W * 0.98), sp.y1);
       if (!bandDom.found || bandDom.dominance < 0.55 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
       const clusters = findTextBoundedHueClustersOnLine(
-        data, W, H, Math.max(0, sp.y0 - 4), Math.min(H, sp.y1 + 4), Math.round(W * 0.01), Math.round(W * 0.99), bandDom.hue, 42
+        data, W, H, Math.max(0, sp.y0 - 4), Math.min(H, sp.y1 + 4), Math.round(W * 0.01), Math.round(W * 0.99), bandDom.hue, 44
       );
       for (const cl of clusters) {
         remapTightWordBox(cl, bandDom.hue, '[ROW_ACCENT]');
+      }
+    }
+
+    // (b) Full-line solid colored headline spans (e.g. giant all-blue "SUPERCOMPUTER" stacked between white lines!)
+    // Strictly requires dark editorial backdrop + clean dark moat above/below + adjacent white headline/subtext line!
+    const whiteSpans = groupRows(whiteTextRows, 12).filter(ws => (ws.y1 - ws.y0) >= 16);
+    const solidSpans = groupRows(solidAccentRows, 12);
+    for (const sp of solidSpans) {
+      const sh = sp.y1 - sp.y0;
+      if (sh < 26 || sh > Math.round(H * 0.15)) continue;
+
+      // Verify adjacent white editorial text line within +/-11% of H above or below
+      const maxNeighborGap = Math.round(H * 0.11);
+      const hasAdjacentWhiteLine = whiteSpans.some(ws => {
+        const gapAbove = sp.y0 - ws.y1;
+        const gapBelow = ws.y0 - sp.y1;
+        return (gapAbove >= 2 && gapAbove <= maxNeighborGap) || (gapBelow >= 2 && gapBelow <= maxNeighborGap);
+      });
+      if (!hasAdjacentWhiteLine) continue;
+
+      // Verify clean dark editorial moat immediately above and below the colored text line (blocks blue shirts/skies!)
+      const checkDarkMargin = (my0, my1) => {
+        let darkSamples = 0, accentSamples = 0, tot = 0;
+        for (let y = Math.max(0, my0); y <= Math.min(H - 1, my1); y += 2) {
+          const st = rowStats.get(y - (y % 2));
+          if (st) {
+            darkSamples += st.dFrac;
+            accentSamples += st.aFrac;
+            tot++;
+          }
+        }
+        return tot > 0 && (darkSamples / tot) >= 0.42 && (accentSamples / tot) <= 0.05;
+      };
+      const cleanTopMoat = checkDarkMargin(sp.y0 - 16, sp.y0 - 4);
+      const cleanBotMoat = checkDarkMargin(sp.y1 + 4, sp.y1 + 16);
+      if (!cleanTopMoat && !cleanBotMoat) continue;
+
+      const bandDom = findDominantHueInRegion(data, W, H, Math.round(W * 0.01), sp.y0, Math.round(W * 0.99), sp.y1);
+      if (!bandDom.found || bandDom.dominance < 0.55 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
+
+      // Remap full confirmed stacked headline line with strictTextOnly=false so textured/icy blue fills
+      // convert 100% cleanly into #CCFF00 with zero blue anti-aliased fringes!
+      const rx0 = Math.max(0, Math.round(W * 0.01));
+      const ry0 = Math.max(0, sp.y0 - 6);
+      const rx1 = Math.min(W, Math.round(W * 0.99));
+      const ry1 = Math.min(H, sp.y1 + 6);
+      const px = remapHueInBox(data, W, H, rx0, ry0, rx1, ry1, bandDom.hue, themeAccent, 54, { strictTextOnly: false });
+      if (px >= 120) {
+        totalRecoloredPx += px;
+        lastSourceHue = Math.round(bandDom.hue);
+        matchedWords.push('[STACKED_ACCENT_LINE]');
+        recoloredBoxes.push({ x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
+        minBlockY0 = Math.min(minBlockY0, ry0);
+        maxBlockY1 = Math.max(maxBlockY1, ry1);
       }
     }
 
@@ -3471,7 +3544,7 @@ const PROMO_OUTRO_PATTERNS = [
   { re: /\b(?:download|get|try)\s+(?:our|the)\s+app\b|\bapp\s+store\b|\bgoogle\s+play\b/i, weight: 4, label: 'app_download_promo' },
   { re: /\bfollow\s+(?:us|for\s+more|@\w+)\b|\bturn\s+on\s+(?:post\s+)?notifications\b/i, weight: 4, label: 'follow_us_outro' },
   { re: /\bwe\s+(?:share|bring\s+you|post|cover|deliver)\s+(?:daily|major|the\s+latest|latest|top|breaking|biggest|best|all\s+the)\s+(?:updates|news|stories)\b|\bdaily\s+updates\s+on\b|\bdaily\s+briefing\b/i, weight: 6, label: 'daily_updates_outro' },
-  { re: /\bupdates\s+happening\s+in\s+the\s+world\s+of\b|\b(?:latest|daily|major)\s+updates\s+(?:from|in)\s+the\s+(?:tech|ai|finance|business|crypto|world)\b/i, weight: 6, label: 'world_updates_outro' },
+  { re: /\bupdates\s+happening\s+in\s+the\b|\bdaily\s+updates\s+happening\b|\b(?:latest|daily|major)\s+updates\s+(?:from|in)\s+the\s+(?:tech|ai|finance|business|crypto|world)\b/i, weight: 6, label: 'world_updates_outro' },
   { re: /\bnever\s+miss\s+a\s+thing\b|\bkeeping\s+you\s+ahead\b/i, weight: 3, label: 'outro_tagline' },
   { re: /\balways\s+free\b|\b100%\s+free\b|\bfree\s+(?:guide|course|ebook|prompts|toolkit)\b/i, weight: 3, label: 'free_offer_promo' },
   { re: /\b\d[\d,.]*\+?\s*(?:k|m)?\s*(?:readers|subscribers|members|followers)\b/i, weight: 3, label: 'social_proof_count' },
@@ -3573,8 +3646,11 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
     const invData = ctxInv.getImageData(0, 0, sw, sh);
     const d = invData.data;
     for (let i = 0; i < d.length; i += 4) {
-      const luma = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-      const v = luma > 135 ? 0 : 255;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const maxCh = Math.max(r, g, b);
+      const luma = r * 0.299 + g * 0.587 + b * 0.114;
+      // Use maxCh alongside luma so deep-blue/red accent words (e.g. blue "SHARE" or "AI WORLD") stay 100% readable!
+      const v = (luma > 130 || maxCh > 140) ? 0 : 255;
       d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
     }
     ctxInv.putImageData(invData, 0, 0);
