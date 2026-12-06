@@ -759,7 +759,8 @@ Respond ONLY with valid JSON in this exact structure:
       `💡 Follow ${handle} for daily untold tech, science & deep knowledge breakdowns.`
     ];
     const hashSeed = Array.from(String(aiBreakdown || rawCaption || 'cult')).reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) | 0, 0);
-    const aiFollowLine = isCultPage
+    const isEditorialBrand = isCultPage || page.slug === 'flagship' || page.template_preset === 'video_essay' || page.brand_theme === 'electric_lime' || page.id === 7 || String(page.id) === '7';
+    const aiFollowLine = isEditorialBrand
       ? (page.slug === 'cult_information' && String(rawCaption || '').includes('Blackwell Ultra')
         ? cultFollowVariants[0]
         : cultFollowVariants[Math.abs(hashSeed) % cultFollowVariants.length])

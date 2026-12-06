@@ -211,9 +211,10 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
 
   // Collect and deduplicate hashtags (Meta Reels Algorithm: 4-5 hyper-relevant tags)
   const originalTags = extractHashtags(rawCaption);
+  const brandTag = `#${String(handle || page.slug || 'cultinformation').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
   const defaultClubbingTags = '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult';
   const defaultMovieTags = '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies';
-  const defaultCultTags = '#cultinformation #tech #ai #knowledge #history';
+  const defaultCultTags = `${brandTag} #tech #ai #knowledge #history`;
   const defaultNewsTags = '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs #speechnews';
   const defaultGtaTags = '#gta6 #gtavi #rockstargames #vicecity #gta6leaks';
   const fallbackTags = isNews ? defaultNewsTags : (isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags)));

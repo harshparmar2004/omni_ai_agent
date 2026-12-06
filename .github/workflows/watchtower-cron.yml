@@ -117,11 +117,18 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-chromium-v1
 
-      - name: 🌐 Install Fast Media Stream Downloader & Scraper Browser
+      - name: 🌐 Install Fast Media Stream Downloader & Optional Browser
+        env:
+          HAS_APIFY_TOKEN: ${{ secrets.APIFY_TOKEN != '' && 'true' || 'false' }}
         run: |
-          pip install --quiet --prefer-binary --no-compile yt-dlp requests playwright
-          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-            python -m playwright install chromium --with-deps || python -m playwright install chromium || true
+          if [ "$HAS_APIFY_TOKEN" = "true" ]; then
+            echo "⚡ Apify Cloud Engine enabled — installing lightweight stream downloader only (skipping Chromium)!"
+            pip install --quiet --prefer-binary --no-compile yt-dlp requests
+          else
+            pip install --quiet --prefer-binary --no-compile yt-dlp requests playwright
+            if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+              python -m playwright install chromium --with-deps || python -m playwright install chromium || true
+            fi
           fi
 
       - name: 🚀 Run Autonomous Surveillance & Auto-Publish Cycle
@@ -152,6 +159,8 @@ jobs:
           FB_GRAPH_ACCESS_TOKEN: ${{ secrets.FB_GRAPH_ACCESS_TOKEN || secrets.META_BUSINESS_DISCOVERY_TOKEN }}
           FB_IG_BUSINESS_ID: ${{ secrets.FB_IG_BUSINESS_ID || secrets.CULT_INFO_IG_USER_ID || '17841462998491309' }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          APIFY_RESULTS_PER_PAGE: ${{ vars.APIFY_RESULTS_PER_PAGE || '3' }}
+          APIFY_NEWER_THAN: ${{ vars.APIFY_NEWER_THAN || '2 days' }}
           FLAGSHIP_META_ACCESS_TOKEN: ${{ secrets.FLAGSHIP_META_ACCESS_TOKEN }}
           FLAGSHIP_IG_USER_ID: ${{ secrets.FLAGSHIP_IG_USER_ID }}
           FLAGSHIP_HANDLE: ${{ secrets.FLAGSHIP_HANDLE || vars.FLAGSHIP_HANDLE }}

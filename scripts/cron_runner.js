@@ -142,6 +142,8 @@ async function main() {
         ig_user_id: flagshipIgId,
         access_token: flagshipToken,
         default_hashtags: `#${cleanSlug} #tech #ai #knowledge #history`,
+        template_preset: 'video_essay',
+        brand_theme: 'electric_lime',
         post_mode: 'auto',
         daily_quota: SAFE_DAILY_QUOTA,
         posts_per_cycle: 1,
@@ -158,6 +160,8 @@ async function main() {
         handle: cleanHandle,
         ig_user_id: flagshipIgId,
         access_token: flagshipToken,
+        template_preset: 'video_essay',
+        brand_theme: 'electric_lime',
         post_mode: 'auto',
         daily_quota: SAFE_DAILY_QUOTA,
         posts_per_cycle: 1,
@@ -249,12 +253,17 @@ async function main() {
   const { evaluateAndSelectPosts, getPeakWindowStatus, fetchLive24hFormatCounts } = require('../src/agents/watchtower/selector');
   const windowStatus = getPeakWindowStatus();
 
-  // Pre-Scan Anti-Spam & Cookie-Preservation Gate:
-  // Never burn cloud scrapes/cookies/API credits during Night Blackout (21:30–08:30 IST) or while the 3-hour
-  // live spacing guard / daily quota is still active (unless manually forced via /track or /start_run)!
+  // Pre-Scan Anti-Spam & Credit-Preservation Gate:
+  // Never burn Apify credits or cloud scrapes during Night Blackout (21:30–08:30 IST), Off-Peak Gaps
+  // (11:30–12:30 & 16:30–17:00 IST), or while the 3-hour live spacing guard / daily quota is active
+  // (unless manually forced via /track or /start_run)!
   if (!isForce && !isDryRun) {
     if (windowStatus.isNightBlackout && !windowStatus.is247Mode) {
-      console.log(`🌙 [Cron Runner] Night Blackout active (${windowStatus.currentTime}). Skipping scan & publish until 08:30 IST.`);
+      console.log(`🌙 [Cron Runner] Night Blackout active (${windowStatus.currentTime}). Skipping scan & publish until 08:30 IST ($0.00 spent).`);
+      process.exit(0);
+    }
+    if (windowStatus.enabled && !windowStatus.activeWindow && !windowStatus.is247Mode) {
+      console.log(`⏳ [Cron Runner] Off-Peak Gap (${windowStatus.currentTime}). Next peak: ${windowStatus.nextWindow?.countdown || 'soon'}. Skipping scan to preserve Apify credits ($0.00 spent).`);
       process.exit(0);
     }
     const autoPages = pages.filter(p => p.post_mode === 'auto');
@@ -356,6 +365,11 @@ async function main() {
   }).join('\n');
 
   if (adminChatId) {
+    const activeHandle = activeAutoPage?.handle || '@cult_information';
+    const apifyMeta = scanResult?.apifyStatus || {};
+    const engineTag = apifyMeta.usedBatch
+      ? `⚡ <b>Engine:</b> Apify Cloud (${apifyMeta.elapsedSec || '?'}s)`
+      : '';
     if (winnersByPage.length > 0) {
       for (const wp of winnersByPage) {
         const pageObj = pages.find(p => p.id === wp.pageId) || { handle: wp.handle, name: 'Connected Channel' };
@@ -368,16 +382,31 @@ async function main() {
         try {
           await notifier.sendTelegramMessage(
             adminChatId,
-            `✅ <b>Scan Complete — Posting Now</b>\n\n` +
+            `✅ <b>Scan Complete — Posting Now</b>\n` +
+            (engineTag ? `${engineTag}\n` : '') + `\n` +
             `<b>Pages Checked (${sourcesCount}):</b>\n${perSourceLines || `• Found +${newReelsCount} new items`}\n\n` +
-            `<b>Publishing to ${pageObj.handle}</b> (${livePosts} Posts, ${liveReels} Reels today — ${liveTotal}/${pageObj.daily_quota || 24}):\n` +
+            `<b>Publishing to ${pageObj.handle}</b> (${livePosts} Posts, ${liveReels} Reels today — ${liveTotal}/${pageObj.daily_quota || 4}):\n` +
             `${queuedList}\n\n` +
-            `⏳ <i>Editing in @cult_information theme and posting to Feed + Story...</i>`
+            `⏳ <i>Editing in ${pageObj.handle} theme and posting to Feed + Story...</i>`
           );
         } catch (e) {
           console.warn(`[Cron Runner] Telegram Message 1 error: ${e.message}`);
         }
       }
+    } else if (apifyMeta.active && [401, 402, 403].includes(apifyMeta.errorCode)) {
+      const isCreditOut = apifyMeta.errorCode === 402;
+      try {
+        await notifier.sendTelegramMessage(
+          adminChatId,
+          (isCreditOut
+            ? `💳 <b>Apify Monthly Free Credit (\$5) Reached!</b>\n\n`
+            : `🔑 <b>Apify API Token Rejected (HTTP ${apifyMeta.errorCode})!</b>\n\n`) +
+          `<b>Details:</b> <code>${apifyMeta.errorMessage || 'Apify authentication/billing error'}</code>\n\n` +
+          (isCreditOut
+            ? `<b>What happened:</b> Your free \$5 monthly Apify credit was used up (resets automatically next billing cycle, or upgrade/swap token).\n`
+            : `<b>Fix:</b> Check your Personal API Token on <a href="https://console.apify.com/settings/integrations">apify.com</a> and update <code>APIFY_TOKEN</code> in <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a>.`)
+        );
+      } catch (e) {}
     } else if (blockedCount >= 2 || (blockedCount > 0 && blockedCount === scanRows.length)) {
       const hasSessionConfigured = Boolean((process.env.INSTAGRAM_SESSION_ID || '').trim());
       try {
@@ -387,23 +416,18 @@ async function main() {
             ? `🔑 <b>Your INSTAGRAM_SESSION_ID Cookie Expired!</b>\n\n`
             : `⚠️ <b>Instagram Blocked the Cloud Scanner (${blockedCount}/${scanRows.length} pages)</b>\n\n`) +
           `${perSourceLines}\n\n` +
-          (hasSessionConfigured
-            ? `<b>What happened:</b> Instagram logged out or expired your scout cookie (${blockedCount}/${scanRows.length} pages hit the login wall).\n\n` +
-              `<b>Refresh in 1 minute:</b>\n` +
-              `1. Open Incognito → log into your <b>scout</b> IG account → press <code>F12</code> → <b>Application → Cookies → instagram.com</b>.\n` +
-              `2. Copy raw <code>sessionid</code> (keep <i>Show URL-decoded</i> UNCHECKED) and close Incognito without logging out.\n` +
-              `3. Update <code>INSTAGRAM_SESSION_ID</code> in <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a>, then send <code>/track</code>.`
-            : `<b>Why:</b> Instagram blocks logged-out cloud server IPs.\n` +
-              `<b>Fix:</b> Add <code>INSTAGRAM_SESSION_ID</code> (scout cookie) in <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a>.`)
+          `<b>Recommended Permanent Fix (2 mins, \$0/mo):</b>\n` +
+          `Add <code>APIFY_TOKEN</code> from <a href="https://console.apify.com/settings/integrations">apify.com</a> into <a href="https://github.com/harshparmar2004/omni_ai_agent/settings/secrets/actions">GitHub Secrets</a> — zero Instagram cookies or IP blocks ever again.`
         );
       } catch (e) {}
     } else {
       try {
         await notifier.sendTelegramMessage(
           adminChatId,
-          `✅ <b>Scan Complete — Nothing New to Post</b>\n\n` +
+          `✅ <b>Scan Complete — Nothing New to Post</b>\n` +
+          (engineTag ? `${engineTag}\n` : '') + `\n` +
           `<b>Pages Checked (${sourcesCount}):</b>\n${perSourceLines || '• All checked'}\n\n` +
-          `<i>${windowStatus.isNightBlackout && !windowStatus.is247Mode ? '🌙 Night pause active.' : 'All fresh posts & reels from these pages are already posted on @cult_information.'}</i>`
+          `<i>${windowStatus.isNightBlackout && !windowStatus.is247Mode ? '🌙 Night pause active.' : `All fresh posts & reels from these pages are already posted on ${activeHandle}.`}</i>`
         );
       } catch (e) {}
     }
