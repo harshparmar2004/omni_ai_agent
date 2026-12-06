@@ -245,6 +245,40 @@ async function main() {
     setSetting('default_provider', 'groq');
   }
 
+  const isForce = process.env.FORCE_PUBLISH === 'true';
+  const { evaluateAndSelectPosts, getPeakWindowStatus, fetchLive24hFormatCounts } = require('../src/agents/watchtower/selector');
+  const windowStatus = getPeakWindowStatus();
+
+  // Pre-Scan Anti-Spam & Cookie-Preservation Gate:
+  // Never burn cloud scrapes/cookies/API credits during Night Blackout (21:30–08:30 IST) or while the 3-hour
+  // live spacing guard / daily quota is still active (unless manually forced via /track or /start_run)!
+  if (!isForce && !isDryRun) {
+    if (windowStatus.isNightBlackout && !windowStatus.is247Mode) {
+      console.log(`🌙 [Cron Runner] Night Blackout active (${windowStatus.currentTime}). Skipping scan & publish until 08:30 IST.`);
+      process.exit(0);
+    }
+    const autoPages = pages.filter(p => p.post_mode === 'auto');
+    if (autoPages.length > 0) {
+      let anyEligible = false;
+      for (const ap of autoPages) {
+        const live = await fetchLive24hFormatCounts(ap);
+        const quota = ap.daily_quota || 4;
+        const minSpace = Number(ap.min_spacing_minutes || 180);
+        const quotaOk = !live.liveChecked || live.total24h < quota;
+        const spacingOk = !live.liveChecked || live.minutesSinceLastPost >= minSpace;
+        if (quotaOk && spacingOk) {
+          anyEligible = true;
+          break;
+        }
+        console.log(`🛡️ [Pre-Scan Gate] ${ap.handle} resting (today=${live.total24h}/${quota}, lastPost=${live.minutesSinceLastPost}m ago, minSpacing=${minSpace}m).`);
+      }
+      if (!anyEligible) {
+        console.log(`✅ [Cron Runner] All auto pages are within safe spacing/daily cap. Exiting cleanly without burning scrapes.`);
+        process.exit(0);
+      }
+    }
+  }
+
   // 2. Start local static media server
   const basePort = parseInt(process.env.PORT || '4000', 10);
   const PORT = await findOpenPort(basePort);
@@ -286,11 +320,7 @@ async function main() {
   console.log(`[Cron Runner] ✓ Scan complete: ${scanResult.sourcesChecked} sources checked, +${scanResult.newPostsCount} new posts/reels discovered.`);
 
   // 5. Evaluate and Select Candidate Posts (Virality Scoring)
-  const { evaluateAndSelectPosts, getPeakWindowStatus } = require('../src/agents/watchtower/selector');
-  const windowStatus = getPeakWindowStatus();
   console.log(`\n[Cron Runner] 📊 Step 2: Evaluating virality scores & peak windows (${windowStatus.currentTime})...`);
-
-  const isForce = process.env.FORCE_PUBLISH === 'true';
   const selectedWinners = await evaluateAndSelectPosts({ force: isForce });
   console.log(`[Cron Runner] ✓ Content selection complete. Enqueued ${selectedWinners?.length || 0} winner(s).`);
 
