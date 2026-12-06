@@ -163,23 +163,39 @@ async function readViaApifyInstagram(cleanUser, limit = 12) {
   if (!apifyToken || apifyToken.length < 15) return null;
 
   try {
+    // Free-tier optimized query:
+    // - Main profile URL returns BOTH Posts/Carousels and Reels in one request
+    // - skipPinnedPosts + onlyPostsNewerThan('2 days') ensures we NEVER pay for old/pinned posts
+    // - resultsLimit: 3 caps max cost at ~$2.00-$3.80/mo (comfortably under Apify's $5/mo free credit!)
     const res = await axios.post(
       `https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items`,
       {
         directUrls: [
-          `https://www.instagram.com/${cleanUser}/`,
-          `https://www.instagram.com/${cleanUser}/reels/`
+          `https://www.instagram.com/${cleanUser}/`
         ],
         resultsType: 'posts',
-        resultsLimit: 18
+        resultsLimit: 3,
+        onlyPostsNewerThan: '2 days',
+        skipPinnedPosts: true
       },
       {
         params: { token: apifyToken, timeout: 55 },
         timeout: 65000
       }
     );
-    const items = Array.isArray(res.data) ? res.data : [];
-    if (items.length === 0) return null;
+    if (!Array.isArray(res.data)) return null;
+    const items = res.data;
+    if (items.length === 0) {
+      console.log(`[Watchtower Apify] ℹ️ @${cleanUser}: 0 posts in last 48h ($0.00 charged).`);
+      return {
+        success: true,
+        source: 'apify',
+        username: cleanUser,
+        followers: 'N/A',
+        postsCount: 'N/A',
+        posts: []
+      };
+    }
 
     const nowMs = Date.now();
     const seen = new Set();
@@ -234,9 +250,9 @@ async function readSourcePosts(username, limit = 12) {
     return metaRes;
   }
 
-  // Priority 2: Official Apify Cloud Instagram Scraper (zero IP blocks)
+  // Priority 2: Official Apify Cloud Instagram Scraper (zero IP blocks, 100% decoupled from Meta App)
   const apifyRes = await readViaApifyInstagram(cleanUser, limit);
-  if (apifyRes && apifyRes.success && apifyRes.posts.length > 0) {
+  if (apifyRes && apifyRes.success) {
     return apifyRes;
   }
 
