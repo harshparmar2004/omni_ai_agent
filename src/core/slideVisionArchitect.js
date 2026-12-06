@@ -36,24 +36,51 @@ function resolveGroqApiKey() {
   return '';
 }
 
+// Process-level circuit breakers so an expired/blocked Gemini key never wastes
+// 10-20 sequential HTTP timeouts across carousel slides before failing over to Groq Vision.
+let geminiVisionDisabled = false;
+let geminiRateLimitedUntil = 0;
+
+/**
+ * Downscale slide images to max 768px JPEG before base64 upload to Vision AI.
+ * Normalized 0..1000 bounding boxes remain identical while payload & inference latency drop ~50-70%.
+ */
+async function encodeVisionImageBase64(imgPath) {
+  if (!imgPath || !fs.existsSync(imgPath)) return null;
+  try {
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const img = await loadImage(imgPath);
+    const maxDim = 768;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const tw = Math.max(1, Math.round((img.width || 768) * scale));
+    const th = Math.max(1, Math.round((img.height || 768) * scale));
+    const c = createCanvas(tw, th);
+    c.getContext('2d').drawImage(img, 0, 0, tw, th);
+    const buf = c.toBuffer('image/jpeg', 82);
+    return { mimeType: 'image/jpeg', b64: buf.toString('base64') };
+  } catch (_) {
+    const ext = path.extname(imgPath).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+    return { mimeType, b64: fs.readFileSync(imgPath).toString('base64') };
+  }
+}
+
 /**
  * Groq Multimodal Vision fallback (Llama-4 Scout / Maverick Vision) so cloud runs still get
  * true per-slide AI analysis & Stage-3 visual QA even when Gemini API returns 403 or quota limits!
  */
-async function callGroqVisionJson(imagePaths, prompt, timeoutMs = 18000) {
+async function callGroqVisionJson(imagePaths, prompt, timeoutMs = 15000) {
   const groqKey = resolveGroqApiKey();
   if (!groqKey) return null;
 
   const paths = Array.isArray(imagePaths) ? imagePaths : [imagePaths];
   const content = [{ type: 'text', text: prompt }];
   for (const p of paths) {
-    if (!p || !fs.existsSync(p)) continue;
-    const ext = path.extname(p).toLowerCase();
-    const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-    const b64 = fs.readFileSync(p).toString('base64');
+    const encoded = await encodeVisionImageBase64(p);
+    if (!encoded) continue;
     content.push({
       type: 'image_url',
-      image_url: { url: `data:${mimeType};base64,${b64}` }
+      image_url: { url: `data:${encoded.mimeType};base64,${encoded.b64}` }
     });
   }
   if (content.length <= 1) return null;
@@ -113,18 +140,16 @@ function parseLooseJson(text) {
  * Calls Multimodal Vision AI (Gemini 2.5/2.0 Flash primary, Groq Llama-4 Scout Vision automatic fallback)
  * with one or two images and returns parsed JSON or null (never throws).
  */
-async function callGeminiVisionJson(imagePaths, prompt, timeoutMs = 18000) {
+async function callGeminiVisionJson(imagePaths, prompt, timeoutMs = 15000) {
   const apiKey = resolveGeminiApiKey();
 
-  if (apiKey) {
+  if (apiKey && !geminiVisionDisabled && Date.now() >= geminiRateLimitedUntil) {
     const paths = Array.isArray(imagePaths) ? imagePaths : [imagePaths];
     const imageParts = [];
     for (const p of paths) {
-      if (!p || !fs.existsSync(p)) continue;
-      const ext = path.extname(p).toLowerCase();
-      const mimeType = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-      const b64 = fs.readFileSync(p).toString('base64');
-      imageParts.push({ inline_data: { mime_type: mimeType, data: b64 } });
+      const encoded = await encodeVisionImageBase64(p);
+      if (!encoded) continue;
+      imageParts.push({ inline_data: { mime_type: encoded.mimeType, data: encoded.b64 } });
     }
 
     if (imageParts.length > 0) {
@@ -152,7 +177,14 @@ async function callGeminiVisionJson(imagePaths, prompt, timeoutMs = 18000) {
           if (parsed) return parsed;
         } catch (err) {
           const status = err.response?.status;
-          if (status === 401 || status === 403) break; // Immediately fail over to Groq Vision!
+          if (status === 401 || status === 403) {
+            geminiVisionDisabled = true;
+            break; // Immediately fail over to Groq Vision for all remaining slides!
+          }
+          if (status === 429) {
+            geminiRateLimitedUntil = Date.now() + 60000;
+            break;
+          }
         }
       }
     }

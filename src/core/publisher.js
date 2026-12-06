@@ -295,10 +295,13 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
 
   if (onProgress) onProgress('uploading_items', 0, imagePaths.length);
 
-  // 1. Create child items (supports photo-only AND mixed photo+video carousels!)
-  const childIds = [];
+  // 1. Create child items in parallel batches of 4 (preserves exact slide order & supports mixed photo+video carousels!)
   const maxItems = Math.min(10, imagePaths.length);
-  for (let i = 0; i < maxItems; i++) {
+  const childIds = new Array(maxItems);
+  const videoChildIds = [];
+  let completedCount = 0;
+
+  const createSingleChild = async (i) => {
     const itemPath = imagePaths[i];
     const isVideoItem = /\.(mp4|mov|webm|mkv)$/i.test(String(itemPath || ''));
     const publicUrl = await getPublicUrlForMedia(itemPath);
@@ -331,7 +334,7 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
           const metaSubcode = attemptErr.response?.data?.error?.error_subcode;
           const isTransientFetch = metaCode === 9004 || metaSubcode === 2207052 || !attemptErr.response;
           if (isTransientFetch && attempt < 3) {
-            const backoffMs = attempt * 4000;
+            const backoffMs = attempt * 3000;
             console.warn(`[Publisher] ⏳ Carousel item ${i + 1} transient fetch error (Meta ${metaCode}/${metaSubcode}). Retrying in ${backoffMs / 1000}s (attempt ${attempt + 1}/3)...`);
             await new Promise(r => setTimeout(r, backoffMs));
             continue;
@@ -346,11 +349,24 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
 
     const childId = childRes.data?.id;
     if (!childId) throw new Error(`Failed to create carousel child item ${i + 1}`);
-    if (isVideoItem) {
-      await pollContainer(childId, token, baseUrl, onProgress);
+    childIds[i] = childId;
+    if (isVideoItem) videoChildIds.push(childId);
+    completedCount++;
+    if (onProgress) onProgress('uploading_items', completedCount, maxItems);
+  };
+
+  const uploadBatchSize = 4;
+  for (let start = 0; start < maxItems; start += uploadBatchSize) {
+    const batch = [];
+    for (let i = start; i < Math.min(maxItems, start + uploadBatchSize); i++) {
+      batch.push(createSingleChild(i));
     }
-    childIds.push(childId);
-    if (onProgress) onProgress('uploading_items', i + 1, maxItems);
+    await Promise.all(batch);
+  }
+
+  // Poll all video carousel child containers concurrently instead of sequentially!
+  if (videoChildIds.length > 0) {
+    await Promise.all(videoChildIds.map(vid => pollContainer(vid, token, baseUrl, onProgress)));
   }
 
   // 2. Create parent container

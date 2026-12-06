@@ -4295,6 +4295,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
   const themeAccent = resolveThemeAccent(page, options.accentHex || null);
 
   let worker = null;
+  let workerPool = [];
   const updatedPaths = [];
   const slideReports = [];
   const droppedPromoSlides = [];
@@ -4306,6 +4307,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     const Tesseract = require('tesseract.js');
     const { createBrandedClosingSlide, analyzeSlideWithGeminiVision } = require('./slideVisionArchitect');
     worker = await Tesseract.createWorker('eng');
+    workerPool = [worker];
 
     // Step 1: Universal Trailing Promo/Outro Slide Filter (walks backward from last slide, NEVER drops Slide 1!)
     // Uses BOTH fast OCR promo scoring AND Gemini Vision semantic outro detection when available!
@@ -4425,17 +4427,22 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
       }
     };
 
-    for (let i = 0; i < activePaths.length; i++) {
+    const desiredPoolSize = Math.min(3, Math.max(1, activePaths.length - 1));
+    if (desiredPoolSize > 1) {
+      const extraWorkers = await Promise.all(
+        Array.from({ length: desiredPoolSize - 1 }, () => Tesseract.createWorker('eng'))
+      );
+      workerPool.push(...extraWorkers);
+    }
+
+    const processSingleSlideAt = async (i, assignedWorker, siblingCornerHint, dynamicExtraTerms) => {
       const slidePath = activePaths[i];
       const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
-      const siblingCornerHint = buildConsensusCornerHint();
-      const dynamicExtraTerms = Array.from(discoveredTermsSet);
-
-      const res = isVidSlide
+      return isVidSlide
         ? await brandSwapVideoSlide(slidePath, {
             sourceUsername,
             page,
-            worker,
+            worker: assignedWorker,
             outputDir,
             brandText,
             isCoverSlide: i === 0,
@@ -4447,7 +4454,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
         : await brandSwapSingleSlide(slidePath, {
             sourceUsername,
             page,
-            worker,
+            worker: assignedWorker,
             outputDir,
             brandText,
             isCoverSlide: i === 0,
@@ -4459,9 +4466,11 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
             extraCompetitorTerms: dynamicExtraTerms,
             siblingCornerHint
           });
+    };
 
+    const recordSlideOutcome = (i, res) => {
+      const slidePath = activePaths[i];
       recordCornerObservations(res);
-
       const qaTag = res.qaReport
         ? ` | QA=${res.qaReport.approved ? 'PASS' : `FIXED(${(res.qaReport.issues || []).join(',')})`}${res.qaReport.aiReviewed ? '+AI' : ''}`
         : '';
@@ -4475,9 +4484,32 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
       } else {
         console.log(`[Carousel Brand Swapper] ℹ️ Slide ${i + 1}/${activePaths.length} [${res.slideRole || 'slide'}]: Preserved clean slide${qaTag}`);
       }
+      updatedPaths[i] = res.outputPath || slidePath;
+      slideReports[i] = { slideIndex: i + 1, ...res };
+    };
 
-      updatedPaths.push(res.outputPath || slidePath);
-      slideReports.push({ slideIndex: i + 1, ...res });
+    // Process Slide 1 first to capture cover dimensions, sourceBrandDetected, and topicSummary,
+    // then process remaining slides in parallel batches (up to 3 concurrent Tesseract + Vision workers)
+    // while preserving exact slide order and all 5-rule quality checks!
+    if (activePaths.length > 0) {
+      const firstRes = await processSingleSlideAt(0, workerPool[0], null, Array.from(discoveredTermsSet));
+      recordSlideOutcome(0, firstRes);
+    }
+
+    const batchSize = workerPool.length;
+    for (let start = 1; start < activePaths.length; start += batchSize) {
+      const siblingCornerHint = buildConsensusCornerHint();
+      const dynamicExtraTerms = Array.from(discoveredTermsSet);
+      const indices = [];
+      for (let b = 0; b < batchSize && (start + b) < activePaths.length; b++) {
+        indices.push(start + b);
+      }
+      const batchResults = await Promise.all(
+        indices.map((idx, slot) => processSingleSlideAt(idx, workerPool[slot], siblingCornerHint, dynamicExtraTerms))
+      );
+      for (let b = 0; b < indices.length; b++) {
+        recordSlideOutcome(indices[b], batchResults[b]);
+      }
     }
 
     // Safe High-Zoom Backfill Pass: ONLY re-checks early slides that missed a corner mark before sibling consensus formed
@@ -4485,47 +4517,63 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     const finalCornerHint = buildConsensusCornerHint();
     if (finalCornerHint) {
       const dynamicExtraTerms = Array.from(discoveredTermsSet);
+      const retryIndices = [];
       for (let i = 0; i < activePaths.length; i++) {
         const rep = slideReports[i];
         if (rep?.slideRole === 'tweet_or_meme_screenshot') continue;
         const hasAnyBrandDet = Array.isArray(rep?.detections) && rep.detections.length > 0;
         if (hasAnyBrandDet) continue;
-        const slidePath = activePaths[i];
-        const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
-        const retryRes = isVidSlide
-          ? await brandSwapVideoSlide(slidePath, {
-              sourceUsername,
-              page,
-              worker,
-              outputDir,
-              brandText,
-              isCoverSlide: i === 0,
-              accentHex: options.accentHex || null,
-              recolorHeadlineAccent: options.recolorHeadlineAccent,
-              extraCompetitorTerms: dynamicExtraTerms,
-              siblingCornerHint: finalCornerHint
-            })
-          : await brandSwapSingleSlide(slidePath, {
-              sourceUsername,
-              page,
-              worker,
-              outputDir,
-              brandText,
-              isCoverSlide: i === 0,
-              slideIndex: i,
-              totalSlides: activePaths.length,
-              useAiVision: false,
-              accentHex: options.accentHex || null,
-              recolorHeadlineAccent: options.recolorHeadlineAccent,
-              extraCompetitorTerms: dynamicExtraTerms,
-              siblingCornerHint: finalCornerHint
-            });
-        if (retryRes.swapped && retryRes.detections.length > 0) {
-          if (!rep.swapped) swappedCount++;
-          if (!rep.themeRecolor?.recolored && retryRes.themeRecolor?.recolored) recoloredCount++;
-          updatedPaths[i] = retryRes.outputPath || slidePath;
-          slideReports[i] = { slideIndex: i + 1, ...retryRes };
-          console.log(`[Carousel Brand Swapper] 🔁 Slide ${i + 1}/${activePaths.length}: Verified & swapped corner mark on high-zoom retry!`);
+        retryIndices.push(i);
+      }
+      for (let start = 0; start < retryIndices.length; start += batchSize) {
+        const chunk = retryIndices.slice(start, start + batchSize);
+        const retryBatch = await Promise.all(
+          chunk.map((i, slot) => {
+            const slidePath = activePaths[i];
+            const isVidSlide = /\.(mp4|mov|webm|mkv)$/i.test(String(slidePath || ''));
+            const assignedWorker = workerPool[slot];
+            return isVidSlide
+              ? brandSwapVideoSlide(slidePath, {
+                  sourceUsername,
+                  page,
+                  worker: assignedWorker,
+                  outputDir,
+                  brandText,
+                  isCoverSlide: i === 0,
+                  accentHex: options.accentHex || null,
+                  recolorHeadlineAccent: options.recolorHeadlineAccent,
+                  extraCompetitorTerms: dynamicExtraTerms,
+                  siblingCornerHint: finalCornerHint
+                })
+              : brandSwapSingleSlide(slidePath, {
+                  sourceUsername,
+                  page,
+                  worker: assignedWorker,
+                  outputDir,
+                  brandText,
+                  isCoverSlide: i === 0,
+                  slideIndex: i,
+                  totalSlides: activePaths.length,
+                  useAiVision: false,
+                  accentHex: options.accentHex || null,
+                  recolorHeadlineAccent: options.recolorHeadlineAccent,
+                  extraCompetitorTerms: dynamicExtraTerms,
+                  siblingCornerHint: finalCornerHint
+                });
+          })
+        );
+        for (let b = 0; b < chunk.length; b++) {
+          const i = chunk[b];
+          const rep = slideReports[i];
+          const retryRes = retryBatch[b];
+          const slidePath = activePaths[i];
+          if (retryRes.swapped && retryRes.detections.length > 0) {
+            if (!rep.swapped) swappedCount++;
+            if (!rep.themeRecolor?.recolored && retryRes.themeRecolor?.recolored) recoloredCount++;
+            updatedPaths[i] = retryRes.outputPath || slidePath;
+            slideReports[i] = { slideIndex: i + 1, ...retryRes };
+            console.log(`[Carousel Brand Swapper] 🔁 Slide ${i + 1}/${activePaths.length}: Verified & swapped corner mark on high-zoom retry!`);
+          }
         }
       }
     }
@@ -4564,7 +4612,9 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
     console.warn(`[Carousel Brand Swapper] Pipeline notice: ${err.message}`);
     return { mediaPaths: [...mediaPaths], swappedCount, recoloredCount, droppedPromoSlides, slideReports };
   } finally {
-    if (worker) {
+    if (workerPool.length > 0) {
+      await Promise.all(workerPool.map(w => w.terminate().catch(() => {})));
+    } else if (worker) {
       try { await worker.terminate(); } catch (_) {}
     }
   }

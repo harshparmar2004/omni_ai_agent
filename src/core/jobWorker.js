@@ -327,8 +327,18 @@ class JobWorkerPool {
         }
       }
 
+      // For Carousels & Images, kick off AI caption generation concurrently so it overlaps with slide editing!
+      let captionPromise = null;
       if (job?.caption && job.caption !== rawCaption) {
         finalCaption = job.caption;
+      } else if (mediaType === 'carousel' || mediaType === 'image') {
+        captionPromise = buildAiCaptionDetails({
+          rawCaption,
+          sourceUsername: sourceUploader,
+          page,
+          videoPath: localVideoPath,
+          hookHeadline
+        });
       } else {
         const copyDetails = await buildAiCaptionDetails({
           rawCaption,
@@ -341,10 +351,12 @@ class JobWorkerPool {
         if (!hookHeadline) hookHeadline = copyDetails.hookHeadline || '';
       }
 
-      job = updateJobProgress(jobId, 'ready', 'caption_ready', {
-        caption: finalCaption,
-        hook_headline: hookHeadline
-      }) || job;
+      if (!captionPromise) {
+        job = updateJobProgress(jobId, 'ready', 'caption_ready', {
+          caption: finalCaption,
+          hook_headline: hookHeadline
+        }) || job;
+      }
 
       // ── Step 3: Meta Graph API Publishing (Feed first, then Story) ──
       job = updateJobProgress(jobId, 'publishing', 'meta_upload') || job;
@@ -530,13 +542,22 @@ class JobWorkerPool {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
             updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
-            const swapRes = await brandSwapCarouselSlides(carouselPaths, {
-              sourceUsername: sourceUploader || '',
-              page,
-              appendBrandedClosingSlide: false,
-              topicHeadline: hookHeadline || '',
-              rawCaption: rawCaption || finalCaption || ''
-            });
+            const [swapRes, copyDetails] = await Promise.all([
+              brandSwapCarouselSlides(carouselPaths, {
+                sourceUsername: sourceUploader || '',
+                page,
+                appendBrandedClosingSlide: false,
+                topicHeadline: hookHeadline || '',
+                rawCaption: rawCaption || finalCaption || ''
+              }),
+              captionPromise || Promise.resolve(null)
+            ]);
+            if (copyDetails) {
+              finalCaption = copyDetails.caption;
+              if (!hookHeadline) hookHeadline = copyDetails.hookHeadline || '';
+              captionPromise = null;
+              job = updateJobProgress(jobId, 'ready', 'caption_ready', { caption: finalCaption, hook_headline: hookHeadline }) || job;
+            }
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths.length > 0) {
               carouselPaths = swapRes.mediaPaths;
               processedMediaPaths = [...carouselPaths];
@@ -547,6 +568,28 @@ class JobWorkerPool {
           } catch (swapErr) {
             console.warn(`[Job Worker] Carousel brand swap notice: ${swapErr.message}`);
           }
+        }
+        if (captionPromise) {
+          const copyDetails = await captionPromise;
+          finalCaption = copyDetails.caption;
+          if (!hookHeadline) hookHeadline = copyDetails.hookHeadline || '';
+          captionPromise = null;
+          job = updateJobProgress(jobId, 'ready', 'caption_ready', { caption: finalCaption, hook_headline: hookHeadline }) || job;
+        }
+        // Launch Companion Story concurrently with Carousel Upload to eliminate sequential Story wait!
+        if (autoPostStory && carouselPaths[0]) {
+          const storyLead = carouselPaths[0];
+          const isStoryVid = /\.(mp4|mov|webm|mkv)$/i.test(String(storyLead || ''));
+          console.log(`[Job Worker] 🚀 Pipelined Carousel Story publish launched concurrently for ${page.handle}...`);
+          storyPromise = publishStory({
+            page,
+            videoPath: isStoryVid ? storyLead : null,
+            imagePath: !isStoryVid ? storyLead : null,
+            hookHeadline
+          }).catch(storyErr => {
+            console.warn(`[Job Worker] ⚠️ Pipelined Carousel Story notice: ${storyErr.message}`);
+            return null;
+          });
         }
         if (carouselPaths.length >= 2) {
           pubResult = await publishCarousel({
@@ -570,10 +613,19 @@ class JobWorkerPool {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
             updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
-            const swapRes = await brandSwapCarouselSlides([singleImgPath], {
-              sourceUsername: sourceUploader || '',
-              page
-            });
+            const [swapRes, copyDetails] = await Promise.all([
+              brandSwapCarouselSlides([singleImgPath], {
+                sourceUsername: sourceUploader || '',
+                page
+              }),
+              captionPromise || Promise.resolve(null)
+            ]);
+            if (copyDetails) {
+              finalCaption = copyDetails.caption;
+              if (!hookHeadline) hookHeadline = copyDetails.hookHeadline || '';
+              captionPromise = null;
+              job = updateJobProgress(jobId, 'ready', 'caption_ready', { caption: finalCaption, hook_headline: hookHeadline }) || job;
+            }
             if (swapRes && swapRes.mediaPaths && swapRes.mediaPaths[0]) {
               singleImgPath = swapRes.mediaPaths[0];
               processedMediaPaths[0] = singleImgPath;
@@ -581,6 +633,26 @@ class JobWorkerPool {
           } catch (swapErr) {
             console.warn(`[Job Worker] Image brand swap notice: ${swapErr.message}`);
           }
+        }
+        if (captionPromise) {
+          const copyDetails = await captionPromise;
+          finalCaption = copyDetails.caption;
+          if (!hookHeadline) hookHeadline = copyDetails.hookHeadline || '';
+          captionPromise = null;
+          job = updateJobProgress(jobId, 'ready', 'caption_ready', { caption: finalCaption, hook_headline: hookHeadline }) || job;
+        }
+        // Launch Companion Story concurrently with Single Image Upload!
+        if (autoPostStory && singleImgPath) {
+          console.log(`[Job Worker] 🚀 Pipelined Image Story publish launched concurrently for ${page.handle}...`);
+          storyPromise = publishStory({
+            page,
+            videoPath: null,
+            imagePath: singleImgPath,
+            hookHeadline
+          }).catch(storyErr => {
+            console.warn(`[Job Worker] ⚠️ Pipelined Image Story notice: ${storyErr.message}`);
+            return null;
+          });
         }
         pubResult = await publishImage({
           page,
