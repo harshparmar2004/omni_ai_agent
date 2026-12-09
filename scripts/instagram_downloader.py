@@ -641,11 +641,17 @@ def download_via_embed(shortcode, output_dir):
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         }
-        scout_session = os.environ.get('INSTAGRAM_SESSION_ID') or os.environ.get('IG_SESSION_ID') or os.environ.get('SCOUT_SESSION_ID') or os.environ.get('INSTAGRAM_SESSIONID')
-        if scout_session:
-            clean_cookie = scout_session.strip().strip('"').strip("'")
-            headers["Cookie"] = f"sessionid={clean_cookie}"
+        # Try anonymous embed FIRST so an expired/flagged INSTAGRAM_SESSION_ID never poisons public posts/reels!
         r = requests.get(embed_url, headers=headers, timeout=12)
+        if r.status_code != 200 or ('"contextJSON":' not in r.text and 'video_url' not in r.text and 'EmbedMedia' not in r.text):
+            scout_session = os.environ.get('INSTAGRAM_SESSION_ID') or os.environ.get('IG_SESSION_ID') or os.environ.get('SCOUT_SESSION_ID') or os.environ.get('INSTAGRAM_SESSIONID')
+            if scout_session:
+                clean_cookie = scout_session.strip().strip('"').strip("'")
+                auth_headers = dict(headers)
+                auth_headers["Cookie"] = f"sessionid={clean_cookie}"
+                r_auth = requests.get(embed_url, headers=auth_headers, timeout=12)
+                if r_auth.status_code == 200:
+                    r = r_auth
         if r.status_code == 200:
             html = r.text
 
@@ -842,7 +848,7 @@ def download_instagram_media(url, output_dir):
     clean_session = scout_session.strip().strip('"').strip("'") if scout_session else None
     if not is_carousel_hint:
       try:
-        cmd = [
+        base_cmd = [
             sys.executable, "-m", "yt_dlp",
             "-f", "bv*+ba/b",
             "--merge-output-format", "mp4",
@@ -852,10 +858,16 @@ def download_instagram_media(url, output_dir):
             "--print-json",
             "--no-playlist"
         ]
+        # Try clean anonymous yt-dlp first if cookie might be expired, or retry without cookie on failure
+        cmd = list(base_cmd)
         if clean_session:
             cmd.extend(["--add-header", f"Cookie: sessionid={clean_session}"])
         cmd.append(url)
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        if res.returncode != 0 and clean_session:
+            print("[Downloader] ⚠️ Authenticated yt-dlp failed (expired cookie?) — retrying cleanly without cookie...", file=sys.stderr)
+            anon_cmd = list(base_cmd) + [url]
+            res = subprocess.run(anon_cmd, capture_output=True, text=True, timeout=45)
         if res.returncode == 0 and res.stdout.strip():
             # Find the JSON metadata line
             lines = [ln.strip() for ln in res.stdout.strip().split('\n') if ln.strip().startswith('{')]
