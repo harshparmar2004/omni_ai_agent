@@ -295,32 +295,43 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
 
   if (onProgress) onProgress('uploading_items', 0, imagePaths.length);
 
-  // 1. Create child items in parallel batches of 4 (preserves exact slide order & supports mixed photo+video carousels!)
+  // 1. Create child items in gentle tunnel-safe batches of 2 (preserves exact slide order, avoids trycloudflare burst drops,
+  // and enforces Meta's strict 4:5..1.91:1 JPEG compliance on every image slide!)
+  const { ensureMetaCompliantImage } = require('../utils/ffmpegHelper');
+  const { ensureTunnelOnline } = require('./tunnelService');
+  await ensureTunnelOnline().catch(() => {});
+
   const maxItems = Math.min(10, imagePaths.length);
   const childIds = new Array(maxItems);
   const videoChildIds = [];
   let completedCount = 0;
 
   const createSingleChild = async (i) => {
-    const itemPath = imagePaths[i];
+    let itemPath = imagePaths[i];
     const isVideoItem = /\.(mp4|mov|webm|mkv)$/i.test(String(itemPath || ''));
-    const publicUrl = await getPublicUrlForMedia(itemPath);
+    if (!isVideoItem && itemPath) {
+      try {
+        const comp = await ensureMetaCompliantImage(itemPath);
+        if (comp && comp.url) itemPath = comp.url;
+      } catch (_) {}
+    }
+    let publicUrl = await getPublicUrlForMedia(itemPath);
     let childRes;
     try {
-      const childParams = isVideoItem
-        ? {
-            media_type: 'VIDEO',
-            video_url: publicUrl,
-            is_carousel_item: true,
-            access_token: token
-          }
-        : {
-            image_url: publicUrl,
-            is_carousel_item: true,
-            access_token: token
-          };
       let lastErr = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
+        const childParams = isVideoItem
+          ? {
+              media_type: 'VIDEO',
+              video_url: publicUrl,
+              is_carousel_item: true,
+              access_token: token
+            }
+          : {
+              image_url: publicUrl,
+              is_carousel_item: true,
+              access_token: token
+            };
         try {
           childRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
             params: childParams,
@@ -334,9 +345,13 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
           const metaSubcode = attemptErr.response?.data?.error?.error_subcode;
           const isTransientFetch = metaCode === 9004 || metaSubcode === 2207052 || !attemptErr.response;
           if (isTransientFetch && attempt < 3) {
-            const backoffMs = attempt * 3000;
-            console.warn(`[Publisher] ⏳ Carousel item ${i + 1} transient fetch error (Meta ${metaCode}/${metaSubcode}). Retrying in ${backoffMs / 1000}s (attempt ${attempt + 1}/3)...`);
+            const backoffMs = attempt * 3500;
+            console.warn(`[Publisher] ⏳ Carousel item ${i + 1} transient fetch error (Meta ${metaCode}/${metaSubcode}). Healing tunnel & retrying in ${backoffMs / 1000}s (attempt ${attempt + 1}/3)...`);
             await new Promise(r => setTimeout(r, backoffMs));
+            try {
+              await ensureTunnelOnline();
+              publicUrl = await getPublicUrlForMedia(itemPath);
+            } catch (_) {}
             continue;
           }
           throw attemptErr;
@@ -355,11 +370,16 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
     if (onProgress) onProgress('uploading_items', completedCount, maxItems);
   };
 
-  const uploadBatchSize = 4;
+  const uploadBatchSize = 2;
   for (let start = 0; start < maxItems; start += uploadBatchSize) {
     const batch = [];
     for (let i = start; i < Math.min(maxItems, start + uploadBatchSize); i++) {
-      batch.push(createSingleChild(i));
+      const staggerMs = (i - start) * 350;
+      batch.push(
+        staggerMs > 0
+          ? new Promise(r => setTimeout(r, staggerMs)).then(() => createSingleChild(i))
+          : createSingleChild(i)
+      );
     }
     await Promise.all(batch);
   }

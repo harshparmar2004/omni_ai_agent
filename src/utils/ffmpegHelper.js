@@ -422,13 +422,36 @@ async function ensureMetaCompliantImage(inputImagePath) {
     return rel;
   };
 
-  // If already a .jpg and exists, verify or quickly transcode
+  // Probe source dimensions so any ultra-tall (e.g. 3:4 1080x1440 from IG mobile) or ultra-wide
+  // image is cleanly fitted into Meta Graph API's strict 4:5 (0.80) to 1.91:1 range without cropping text!
+  let srcW = 0;
+  let srcH = 0;
+  try {
+    const { loadImage } = require('@napi-rs/canvas');
+    const metaImg = await loadImage(absPath);
+    srcW = metaImg.width || 0;
+    srcH = metaImg.height || 0;
+  } catch (_) {}
+
+  let vfFilter = 'scale=w=1080:h=-2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  if (srcW > 0 && srcH > 0) {
+    const ratio = srcW / srcH;
+    if (ratio < 0.80) {
+      // Too tall for Meta Graph API (e.g. 1080x1440 3:4) -> sleek matte-black fit into 1080x1350 (4:5), zero cropping!
+      vfFilter = 'scale=1080:1350:force_original_aspect_ratio=decrease,pad=1080:1350:(ow-iw)/2:(oh-ih)/2:color=black';
+    } else if (ratio > 1.91) {
+      // Too wide for Meta Graph API -> sleek matte-black fit into 1080x566 (1.91:1), zero cropping!
+      vfFilter = 'scale=1080:566:force_original_aspect_ratio=decrease,pad=1080:566:(ow-iw)/2:(oh-ih)/2:color=black';
+    }
+  }
+
+  // Transcode to crisp baseline sRGB JPEG guaranteed to pass Meta Graph API ingestion
   return new Promise((resolve, reject) => {
     const tempOut = path.join(dir, `${baseName}_meta_${Date.now()}.jpg`);
     const ffmpegArgs = [
       '-y',
       '-i', absPath,
-      '-vf', 'scale=w=1080:h=-2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2',
+      '-vf', vfFilter,
       '-q:v', '2',
       '-pix_fmt', 'yuvj420p',
       tempOut

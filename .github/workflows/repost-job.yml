@@ -248,10 +248,16 @@ jobs:
               try { specificError = fs.readFileSync('data/.telegram_error_notified', 'utf8').trim(); } catch (_) {}
             }
 
+            const isTokenErr = /Meta Code 190|access token|session has been invalidated/i.test(specificError);
+            const isMetaFetchErr = /Meta Code 9004|Subcode 2207052|could not be fetched/i.test(specificError);
+            const helpLine = isTokenErr
+              ? '🔑 <b>Action Needed:</b> Your Instagram Access Token expired or was invalidated. Update the page token in GitHub Secrets and retry.'
+              : (isMetaFetchErr
+                ? '🌐 <b>Action Needed:</b> Meta Graph API temporarily rejected or could not fetch the slide image URL. Please retry sending the link.'
+                : '💡 <i>This typically happens if the post is private, age-restricted (18+), or temporarily blocked by Instagram. Please try again!</i>');
             const text = '⚠️ <b>Cloud Runner Alert:</b>\n\n' +
               (specificError ? '<b>Details:</b> <code>' + specificError.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</code>\n\n' : '') +
-              'The runner could not complete this repost job. This typically happens if the reel is age-restricted (18+), from a private account, or blocked by Instagram.\n\n' +
-              '💡 <i>Please try sharing a public unrestricted reel!</i>';
+              helpLine;
             if (msgId) {
               fetch('https://api.telegram.org/bot' + token + '/editMessageText', {
                 method: 'POST',
