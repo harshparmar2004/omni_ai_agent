@@ -2181,6 +2181,8 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
   }
 
   zones.push(
+    { name: 'top_right_edge_strip', sx: Math.round(W * 0.52), sy: 0, sw: W - Math.round(W * 0.52), sh: Math.max(46, Math.round(H * 0.052)), scale: 2.8, scaleX: 2.0, scaleY: 3.6, padY: 18, isolateBright: true },
+    { name: 'top_left_edge_strip', sx: 0, sy: 0, sw: Math.round(W * 0.48), sh: Math.max(46, Math.round(H * 0.052)), scale: 2.8, scaleX: 2.0, scaleY: 3.6, padY: 18, isolateBright: true },
     { name: 'top_right_corner', sx: Math.round(W * 0.54), sy: 0, sw: W - Math.round(W * 0.54), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
     { name: 'top_left_corner', sx: 0, sy: 0, sw: Math.round(W * 0.46), sh: Math.round(H * 0.11), scale: 3.0, isolateBright: true },
     { name: 'top_center_strip', sx: Math.round(W * 0.18), sy: 0, sw: Math.round(W * 0.64), sh: Math.round(H * 0.085), scale: 2.6, scaleX: 2.2, scaleY: 3.5, padY: 16, isolateBright: true },
@@ -2288,16 +2290,18 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
       ctx2.putImageData(id, 0, 0);
       variants.push(c2.toBuffer('image/png'));
 
-      if (z.name.includes('corner') || z.name === 'top_bar' || z.name === 'bottom_bar') {
+      if (z.name.includes('corner') || z.name.includes('edge_strip') || z.name === 'top_bar' || z.name === 'bottom_bar') {
         const c3 = createCanvas(outW, outH);
         const ctx3 = c3.getContext('2d');
         ctx3.drawImage(c, 0, 0);
         const id3 = ctx3.getImageData(0, 0, outW, outH);
         const d3 = id3.data;
         for (let i = 0; i < d3.length; i += 4) {
+          const minCh = Math.min(d3[i], d3[i + 1], d3[i + 2]);
           const luma = d3[i] * 0.299 + d3[i + 1] * 0.587 + d3[i + 2] * 0.114;
-          const sat = Math.max(d3[i], d3[i + 1], d3[i + 2]) - Math.min(d3[i], d3[i + 1], d3[i + 2]);
-          const v = (luma > 228 && sat < 32) ? 0 : 255;
+          const sat = Math.max(d3[i], d3[i + 1], d3[i + 2]) - minCh;
+          // Catches crisp white logos even over vivid red/orange/blue magazine borders!
+          const v = ((luma > 228 && sat < 32) || minCh > 165) ? 0 : 255;
           d3[i] = v; d3[i + 1] = v; d3[i + 2] = v; d3[i + 3] = 255;
         }
         ctx3.putImageData(id3, 0, 0);
@@ -2847,15 +2851,18 @@ function drawCornerBrandLockup(ctx, W, H, opts) {
     meanLuma,
     isSolidBg,
     isProfileHeader,
+    compactSingleLine = false,
     uiScale = 1.0
   } = opts;
 
   const centerX = (box.x0 + box.x1) / 2;
   const isRight = centerX >= W * 0.50;
   const isTop = box.y1 <= H * 0.20;
-  const showHandle = Boolean(handleLabel);
+  const showHandle = !compactSingleLine && Boolean(handleLabel);
 
-  const titleSize = Math.round((isProfileHeader ? 24 : 21) * uiScale);
+  const titleSize = compactSingleLine
+    ? Math.max(13, Math.min(Math.round(17 * uiScale), Math.round((box.y1 - box.y0) * 1.15)))
+    : Math.round((isProfileHeader ? 24 : 21) * uiScale);
   const handleSize = Math.round((isProfileHeader ? 17 : 15.5) * uiScale);
   const tracking = Math.max(1.2 * uiScale, Math.round(titleSize * 0.07));
   const lineGap = Math.round((isProfileHeader ? 24 : 21) * uiScale);
@@ -2880,19 +2887,26 @@ function drawCornerBrandLockup(ctx, W, H, opts) {
   const pillPadY = Math.round(7 * uiScale);
   const edgeMargin = Math.round(18 * uiScale);
 
-  const anchorX = isRight
-    ? Math.min(W - edgeMargin - (needsDarkGlassPill ? pillPadX : 0), Math.max(box.x1, Math.round(W * 0.972)))
-    : Math.max(edgeMargin + (needsDarkGlassPill ? pillPadX : 0), box.x0);
+  const anchorX = compactSingleLine
+    ? (isRight ? Math.min(W - edgeMargin, box.x1) : Math.max(edgeMargin, box.x0))
+    : (isRight
+      ? Math.min(W - edgeMargin - (needsDarkGlassPill ? pillPadX : 0), Math.max(box.x1, Math.round(W * 0.972)))
+      : Math.max(edgeMargin + (needsDarkGlassPill ? pillPadX : 0), box.x0));
 
   // Anchor vertically near the erased watermark without clipping top or bottom frame edges
   let blockCenterY = Math.round((expanded.y0 + expanded.y1) / 2);
-  const halfBlockH = Math.round(contentH / 2) + (needsDarkGlassPill ? pillPadY : 0);
-  const minCenterY = Math.round(14 * uiScale) + halfBlockH;
-  const maxCenterY = H - Math.round(14 * uiScale) - halfBlockH;
-  if (isTop) {
-    blockCenterY = Math.max(minCenterY, Math.min(blockCenterY + Math.round(4 * uiScale), Math.round(H * 0.075)));
+  if (compactSingleLine) {
+    // Stay strictly centered on the original thin-border logo Y band so we never cross into artwork below!
+    blockCenterY = Math.round((box.y0 + box.y1) / 2);
   } else {
-    blockCenterY = Math.min(maxCenterY, Math.max(blockCenterY, Math.round(H * 0.92)));
+    const halfBlockH = Math.round(contentH / 2) + (needsDarkGlassPill ? pillPadY : 0);
+    const minCenterY = Math.round(14 * uiScale) + halfBlockH;
+    const maxCenterY = H - Math.round(14 * uiScale) - halfBlockH;
+    if (isTop) {
+      blockCenterY = Math.max(minCenterY, Math.min(blockCenterY + Math.round(4 * uiScale), Math.round(H * 0.075)));
+    } else {
+      blockCenterY = Math.min(maxCenterY, Math.max(blockCenterY, Math.round(H * 0.92)));
+    }
   }
 
   if (needsDarkGlassPill) {
@@ -3334,20 +3348,70 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
 
       if (det.isCornerCluster) {
         const haloCheck = sampleHaloStats(fullImgData, W, H, box.x0, box.y0, box.x1, box.y1);
-        const shouldExpandForAvatar = Boolean(det.isProfileHeader || haloCheck.isSolid);
+        // Detect ultra-thin framed top borders (e.g. TIME magazine 44px red border with white inner frame right below)
+        // by checking for a sharp horizontal color seam 6..24px below box.y1 — avoids affecting normal open dark corners!
+        let hasHorizontalBorderSeamBelow = false;
+        if (!det.isProfileHeader && haloCheck.isSolid && box.y1 <= Math.round(H * 0.038) && boxH <= Math.round(H * 0.022)) {
+          const refY = Math.max(0, Math.min(H - 1, Math.round((box.y0 + box.y1) / 2)));
+          const refX = Math.max(0, box.x0 - 12);
+          const rp = (refY * W + refX) * 4;
+          const bR = fullImgData[rp], bG = fullImgData[rp + 1], bB = fullImgData[rp + 2];
+          let seamHits = 0;
+          const probeXs = [box.x0, Math.round((box.x0 + box.x1) / 2), Math.min(W - 1, box.x1 - 4)];
+          for (let dy = 6; dy <= 24; dy += 3) {
+            const py = Math.min(H - 1, box.y1 + dy);
+            let rowDiffs = 0;
+            for (const px of probeXs) {
+              const q = (py * W + px) * 4;
+              const dist = Math.abs(fullImgData[q] - bR) + Math.abs(fullImgData[q + 1] - bG) + Math.abs(fullImgData[q + 2] - bB);
+              if (dist >= 120) rowDiffs++;
+            }
+            if (rowDiffs >= 2) seamHits++;
+          }
+          hasHorizontalBorderSeamBelow = seamHits >= 2;
+        }
+        const isThinTopBorderMark = hasHorizontalBorderSeamBelow;
+        const shouldExpandForAvatar = !isThinTopBorderMark && Boolean(det.isProfileHeader || haloCheck.isSolid);
         const baseBounds = shouldExpandForAvatar
           ? expandCornerHeaderBounds(fullImgData, W, H, box, uiScale)
           : {
-              x0: Math.max(0, box.x0 - Math.round(8 * uiScale)),
-              y0: Math.max(0, box.y0 - Math.round(6 * uiScale)),
-              x1: Math.min(W - 1, box.x1 + Math.round(8 * uiScale)),
-              y1: Math.min(H - 1, box.y1 + Math.round(6 * uiScale)),
+              x0: Math.max(0, box.x0 - Math.round((isThinTopBorderMark ? 10 : 8) * uiScale)),
+              y0: Math.max(0, box.y0 - Math.round((isThinTopBorderMark ? 5 : 6) * uiScale)),
+              x1: Math.min(W - 1, box.x1 + Math.round((isThinTopBorderMark ? 10 : 8) * uiScale)),
+              y1: Math.min(H - 1, box.y1 + Math.round((isThinTopBorderMark ? 5 : 6) * uiScale)),
               expandedByAvatar: false
             };
-        const expanded = extendCornerTailBounds(baseBounds, box, W, H, uiScale, fullImgData);
+        const expanded = isThinTopBorderMark
+          ? baseBounds
+          : extendCornerTailBounds(baseBounds, box, W, H, uiScale, fullImgData);
 
         let meanLuma = haloCheck.luma;
-        if (shouldExpandForAvatar) {
+        if (isThinTopBorderMark && haloCheck.isSolid) {
+          // Sample solid border color strictly to the LEFT of the logo (same Y band) for a 100% spotless fill!
+          const sampleX0 = Math.max(0, expanded.x0 - 24);
+          const sampleX1 = Math.max(sampleX0 + 1, expanded.x0 - 2);
+          let rS = 0, gS = 0, bS = 0, cntS = 0;
+          for (let sy = expanded.y0; sy <= expanded.y1; sy++) {
+            for (let sx = sampleX0; sx < sampleX1; sx++) {
+              const p = (sy * W + sx) * 4;
+              rS += fullImgData[p];
+              gS += fullImgData[p + 1];
+              bS += fullImgData[p + 2];
+              cntS++;
+            }
+          }
+          if (cntS > 0) {
+            const mr = Math.round(rS / cntS);
+            const mg = Math.round(gS / cntS);
+            const mb = Math.round(bS / cntS);
+            ctx.fillStyle = `rgb(${mr}, ${mg}, ${mb})`;
+            ctx.fillRect(expanded.x0, expanded.y0, expanded.x1 - expanded.x0 + 1, expanded.y1 - expanded.y0 + 1);
+            meanLuma = mr * 0.299 + mg * 0.587 + mb * 0.114;
+          } else {
+            const tightBg = eraseRegionCleanly(ctx, W, H, expanded.x0, expanded.y0, expanded.x1, expanded.y1);
+            meanLuma = tightBg.luma;
+          }
+        } else if (shouldExpandForAvatar) {
           const erased = buildSeamlessCornerErasePatch(fullImgData, W, H, expanded, uiScale);
           ctx.drawImage(erased.patchCanvas, erased.x0, erased.y0);
           meanLuma = erased.meanLuma;
@@ -3365,6 +3429,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
           meanLuma,
           isSolidBg: haloCheck.isSolid,
           isProfileHeader: Boolean(det.isProfileHeader),
+          compactSingleLine: isThinTopBorderMark,
           uiScale
         });
         continue;
