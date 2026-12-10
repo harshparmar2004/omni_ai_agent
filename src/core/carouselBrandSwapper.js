@@ -3998,6 +3998,23 @@ async function analyzeSlideForPromoOutro(slidePath, options = {}) {
  *   replaces divider bar with ──── CULT INFORMATION ──── (#CCFF00 lines) AND recolors/highlights the static bottom
  *   headline into our page's theme color via a feathered transparent PNG overlay (100% original video motion + audio preserved!).
  */
+function computeDarkPixelRatio(data, W, H, x0, y0, x1, y1) {
+  const rx0 = Math.max(0, Math.floor(x0));
+  const ry0 = Math.max(0, Math.floor(y0));
+  const rx1 = Math.min(W, Math.ceil(x1));
+  const ry1 = Math.min(H, Math.ceil(y1));
+  let dark = 0, total = 0;
+  for (let y = ry0; y < ry1; y += 2) {
+    for (let x = rx0; x < rx1; x += 2) {
+      const p = (y * W + x) * 4;
+      const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+      if (luma < 58) dark++;
+      total++;
+    }
+  }
+  return total > 0 ? (dark / total) : 0;
+}
+
 async function brandSwapVideoSlide(videoPath, options = {}) {
   const {
     sourceUsername = '',
@@ -4212,14 +4229,16 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
         page,
         themeAccent
       });
-      if (candidateRecolor.recolored) {
+      if (candidateRecolor.recolored && candidateRecolor.mode !== 'dark_card_full_slide_theme') {
         const boxes = Array.isArray(candidateRecolor.recoloredBoxes) && candidateRecolor.recoloredBoxes.length > 0
           ? candidateRecolor.recoloredBoxes
           : null;
         if (boxes && candidateRecolor.mode === 'ocr_headline_tight_words') {
           let anyStaticBox = false;
           for (const rb of boxes) {
-            if (isRegionTemporallyStatic(srcData, frame2Data, W, H, rb.y0, rb.y1)) {
+            // Only patch tight static headline boxes sitting strictly inside a solid dark editorial band (never faces!)
+            const rbDark = computeDarkPixelRatio(srcData, W, H, rb.x0 - 8, rb.y0 - 6, rb.x1 + 8, rb.y1 + 6);
+            if (rbDark >= 0.22 && isRegionTemporallyStatic(srcData, frame2Data, W, H, rb.y0, rb.y1)) {
               const bw = Math.max(1, rb.x1 - rb.x0);
               const bh = Math.max(1, rb.y1 - rb.y0);
               const boxImg = wctx.getImageData(rb.x0, rb.y0, bw, bh);
@@ -4232,9 +4251,10 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
             madeVisualChange = true;
           }
         } else {
-          const blockTop = Math.max(Math.round(H * 0.50), (candidateRecolor.blockY0 || Math.round(H * 0.64)) - Math.round(8 * uiScale));
-          // Only overlay if the detected headline block is temporally static (never freezes moving full-screen video!)
-          if (isRegionTemporallyStatic(srcData, frame2Data, W, H, blockTop, H)) {
+          const blockTop = Math.max(Math.round(H * 0.55), (candidateRecolor.blockY0 || Math.round(H * 0.64)) - Math.round(8 * uiScale));
+          const blockDark = computeDarkPixelRatio(srcData, W, H, 0, blockTop, W, H);
+          // Only overlay if the detected bottom headline block is BOTH a genuine dark editorial card AND temporally static!
+          if (blockDark >= 0.72 && isRegionTemporallyStatic(srcData, frame2Data, W, H, blockTop, H)) {
             themeRecolor = candidateRecolor;
             const stripH = H - blockTop;
             const stripImg = wctx.getImageData(0, blockTop, W, stripH);

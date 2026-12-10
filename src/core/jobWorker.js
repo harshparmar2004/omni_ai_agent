@@ -432,10 +432,12 @@ class JobWorkerPool {
           }
         }
 
-        // Pre-Frame Universal Reel Brand & Theme Swap:
-        // If a standalone editorial Reel (e.g. @technology / @evolving.ai) has baked-in competitor corner watermarks
-        // or static colored headline highlights (blue/gold/etc.), clean & re-theme them to our page theme BEFORE framing!
-        if (!isInfluencerPage && mediaPaths[0]) {
+        // Pre-Frame Video Brand Swap:
+        // ONLY run when brandingMode !== 'frame' (unframed watermark mode)!
+        // When brandingMode === 'frame', prepareVideoForFeedCard ALREADY auto-crops competitor letterbox headers/text
+        // and wraps the clean, uncorrupted moving video inside our 9:16 editorial card — running a static frame-patch
+        // brandSwapVideoSlide before framing causes frozen interviewer/scene strips & neon bands over moving video!
+        if (!isInfluencerPage && brandingMode !== 'frame' && mediaPaths[0]) {
           try {
             const { brandSwapVideoSlide } = require('./carouselBrandSwapper');
             const vidSwap = await brandSwapVideoSlide(mediaPaths[0], {
