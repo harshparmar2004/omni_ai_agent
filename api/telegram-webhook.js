@@ -281,10 +281,13 @@ async function dispatchJobToRunner({ url, shortcode, pageId, chatId, messageId =
   keyboard.push([{ text: '✖ Cancel', callback_data: `cancel:${shortcode}` }]);
 
   let activeMessageId = messageId;
+  let editPromise = null;
   if (activeMessageId) {
-    await editTelegram(chatId, activeMessageId, statusText, {
+    // Fire status edit concurrently with GitHub Actions dispatch so tapping a page & closing Telegram
+    // immediately triggers the cloud runner (~300ms) without waiting for Telegram API round-trips!
+    editPromise = editTelegram(chatId, activeMessageId, statusText, {
       reply_markup: { inline_keyboard: keyboard }
-    });
+    }).catch(() => null);
   } else {
     const sent = await sendTelegram(chatId, statusText, {
       reply_markup: { inline_keyboard: keyboard }
@@ -403,6 +406,10 @@ async function dispatchJobToRunner({ url, shortcode, pageId, chatId, messageId =
     return { success: false, error: lastErrDetail };
   }
 
+  if (editPromise) {
+    await editPromise;
+  }
+
   return { success: true, runner: 'github_actions' };
 }
 
@@ -487,13 +494,20 @@ async function handler(req, res) {
     const messageId = cb.message?.message_id;
     const data = (cb.data || '').trim();
 
-    await answerCallbackQuery(queryId);
-
     const parts = data.split(':');
     const action = parts[0];
 
+    const toastText = (action === 'post' || action === 'retry' || action === 'republish')
+      ? '🚀 Dispatched to cloud! You can close Telegram now.'
+      : (action === 'cancel' ? '✖ Cancelled' : '');
+    // Answer callback immediately so Telegram clears the button spinner even if user locks phone / switches apps
+    const ackPromise = answerCallbackQuery(queryId, toastText).catch(() => {});
+
     if (action === 'cancel') {
-      await editTelegram(chatId, messageId, '✖ <i>Repost cancelled.</i>');
+      await Promise.all([
+        editTelegram(chatId, messageId, '✖ <i>Repost cancelled.</i>'),
+        ackPromise
+      ]);
       return res.status(200).json({ ok: true });
     }
 
@@ -503,21 +517,24 @@ async function handler(req, res) {
       const pages = await getPagesList();
       const targetPage = pages.find(p => String(p.id) === String(pageId)) || { name: 'Destination Page', handle: `@page_${pageId}` };
 
-      await editTelegram(
-        chatId,
-        messageId,
-        `⚠️ <b>Reel Already Published on ${targetPage.handle}!</b>\n\n` +
-        `This reel (<code>#${shortcode}</code>) was previously posted to <b>${targetPage.name}</b>.\n\n` +
-        `👉 <b>Do you want to publish it one more time on ${targetPage.handle}?</b>`,
-        {
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: `🔁 Yes, Publish Again to ${targetPage.handle}`, callback_data: `republish:${pageId}:${shortcode}` }],
-              [{ text: '✖ Cancel', callback_data: `cancel:${shortcode}` }]
-            ]
+      await Promise.all([
+        editTelegram(
+          chatId,
+          messageId,
+          `⚠️ <b>Reel Already Published on ${targetPage.handle}!</b>\n\n` +
+          `This reel (<code>#${shortcode}</code>) was previously posted to <b>${targetPage.name}</b>.\n\n` +
+          `👉 <b>Do you want to publish it one more time on ${targetPage.handle}?</b>`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: `🔁 Yes, Publish Again to ${targetPage.handle}`, callback_data: `republish:${pageId}:${shortcode}` }],
+                [{ text: '✖ Cancel', callback_data: `cancel:${shortcode}` }]
+              ]
+            }
           }
-        }
-      );
+        ),
+        ackPromise
+      ]);
       return res.status(200).json({ ok: true });
     }
 
@@ -529,24 +546,27 @@ async function handler(req, res) {
       if (pageId === '3' && !isForce) {
         const pages = await getPagesList();
         const targetPage = pages.find(p => String(p.id) === String(pageId)) || { name: 'Requested Page', handle: `@page_${pageId}` };
-        await editTelegram(
-          chatId,
-          messageId,
-          `⚠️ <b>Meta Token Invalidation Warning</b>\n\n` +
-          `The Instagram access token for <b>${targetPage.name}</b> (${targetPage.handle}) has expired (Meta Code 190: Session Invalidated).\n\n` +
-          `👉 <b>Please choose an active healthy page, or attempt anyway:</b>`,
-          {
-            reply_markup: {
-              inline_keyboard: [
-                [{ text: '🧠 Post to Cult Information (@cult_information)', callback_data: `post:4:${shortcode}` }],
-                [{ text: '🎮 Post to GTA 6 Updates (@gta6_updates_007)', callback_data: `post:1:${shortcode}` }],
-                [{ text: '🎬 Post to Movie Series 365 (@movie_series_365)', callback_data: `post:2:${shortcode}` }],
-                [{ text: `⚠️ Force Attempt ${targetPage.handle}`, callback_data: `republish:${pageId}:${shortcode}` }],
-                [{ text: '✖ Cancel', callback_data: `cancel:${shortcode}` }]
-              ]
+        await Promise.all([
+          editTelegram(
+            chatId,
+            messageId,
+            `⚠️ <b>Meta Token Invalidation Warning</b>\n\n` +
+            `The Instagram access token for <b>${targetPage.name}</b> (${targetPage.handle}) has expired (Meta Code 190: Session Invalidated).\n\n` +
+            `👉 <b>Please choose an active healthy page, or attempt anyway:</b>`,
+            {
+              reply_markup: {
+                inline_keyboard: [
+                  [{ text: '🧠 Post to Cult Information (@cult_information)', callback_data: `post:4:${shortcode}` }],
+                  [{ text: '🎮 Post to GTA 6 Updates (@gta6_updates_007)', callback_data: `post:1:${shortcode}` }],
+                  [{ text: '🎬 Post to Movie Series 365 (@movie_series_365)', callback_data: `post:2:${shortcode}` }],
+                  [{ text: `⚠️ Force Attempt ${targetPage.handle}`, callback_data: `republish:${pageId}:${shortcode}` }],
+                  [{ text: '✖ Cancel', callback_data: `cancel:${shortcode}` }]
+                ]
+              }
             }
-          }
-        );
+          ),
+          ackPromise
+        ]);
         return res.status(200).json({ ok: true });
       }
 
@@ -558,9 +578,11 @@ async function handler(req, res) {
         messageId,
         isForce
       });
+      await ackPromise;
       return res.status(200).json({ ok: true });
     }
 
+    await ackPromise;
     return res.status(200).json({ ok: true });
   }
 
@@ -811,8 +833,8 @@ async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  // Check Instagram Link (matches reel, reels, p, tv, share/reel, share/p across instagram.com and instagr.am)
-  const match = text.match(/https?:\/\/(?:[a-zA-Z0-9_-]+\.)?(?:instagram\.com|instagr\.am)\/(?:[A-Za-z0-9_.-]+\/)?(?:p|reel|reels|tv|share\/reel|share\/p)\/([A-Za-z0-9_-]+)/i);
+  // Check Instagram Link (matches reel, reels, p, tv, share/<token>, share/reel/<token>, share/p/<token>)
+  const match = text.match(/https?:\/\/(?:[a-zA-Z0-9_-]+\.)?(?:instagram\.com|instagr\.am)\/(?:[A-Za-z0-9_.-]+\/)?(?:(p|reel|reels|tv|share\/reel|share\/p|share))\/([A-Za-z0-9_-]+)/i);
 
   if (!match) {
     await sendTelegram(
@@ -829,9 +851,37 @@ async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
 
-  const rawUrl = match[0];
-  const shortcode = match[1];
-  const reelUrl = `https://www.instagram.com/p/${shortcode}/`;
+  let rawUrl = match[0];
+  let linkKind = (match[1] || 'p').toLowerCase();
+  let shortcode = match[2];
+
+  // Resolve Instagram mobile /share/<token> redirect URLs to real canonical /reel/<shortcode>/ or /p/<shortcode>/
+  if (linkKind.startsWith('share')) {
+    try {
+      const resolveRes = await axios.get(rawUrl, {
+        maxRedirects: 5,
+        timeout: 4500,
+        validateStatus: () => true,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+        }
+      });
+      const finalUrl = resolveRes?.request?.res?.responseUrl || resolveRes?.headers?.location || '';
+      const resolvedMatch = String(finalUrl).match(/\/(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+      if (resolvedMatch) {
+        linkKind = resolvedMatch[1].toLowerCase();
+        shortcode = resolvedMatch[2];
+        rawUrl = finalUrl;
+        console.log(`[Webhook] 🔀 Resolved Instagram /share/ link -> #${shortcode} (${linkKind})`);
+      }
+    } catch (shareErr) {
+      console.warn(`[Webhook] Share link redirect resolution notice: ${shareErr.message}`);
+    }
+  }
+
+  const reelUrl = (linkKind === 'reel' || linkKind === 'reels')
+    ? `https://www.instagram.com/reel/${shortcode}/`
+    : `https://www.instagram.com/p/${shortcode}/`;
 
   console.log(`[Webhook] Inbound Instagram URL: ${rawUrl} (Shortcode: ${shortcode})`);
 

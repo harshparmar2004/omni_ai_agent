@@ -790,7 +790,7 @@ class JobWorkerPool {
     } catch (err) {
       console.error(`[Job Worker Error] Job #${job?.id || jobId} failed: ${err.message}`);
       const attempts = ((job && job.attempts) || 0) + 1;
-      const isTransient = /ECONNRESET|ETIMEDOUT|timeout|502|503|504|2207001|2207003/i.test(err.message);
+      const isTransient = /ECONNRESET|ETIMEDOUT|timeout|502|503|504|2207001|2207003|2207052|could not be fetched/i.test(err.message);
 
       if (isTransient && attempts < 3) {
         console.log(`[Job Worker] ⚠️ Transient error on #${job?.id || jobId}. Re-queuing (attempt ${attempts}/3)...`);

@@ -199,6 +199,26 @@ async function main() {
   if (pages.length === 0) {
     throw new Error('No Instagram pages configured in database. Please onboard a page via dashboard.');
   }
+
+  // Resolve canonical Telegram page IDs (1..7) safely even when SQLite auto-increment IDs differ (e.g. cherry=97, news=98)
+  const CANONICAL_SLUGS = {
+    1: 'gta6',
+    2: 'movies',
+    3: 'clubbing',
+    4: 'cult_information',
+    5: 'cherry',
+    6: 'news',
+    7: 'flagship'
+  };
+  const resolvedPage =
+    pages.find(p => Number(p.id) === Number(pageId)) ||
+    (CANONICAL_SLUGS[Number(pageId)] ? pages.find(p => p.slug === CANONICAL_SLUGS[Number(pageId)]) : null) ||
+    pages.find(p => p.slug === 'cult_information') ||
+    pages[0];
+  const resolvedPageId = resolvedPage.id;
+  if (resolvedPageId !== pageId) {
+    console.log(`[Reposter Runner] 🔀 Mapped Telegram Page #${pageId} -> DB Page #${resolvedPageId} (${resolvedPage.handle})`);
+  }
   if (process.env.TELEGRAM_BOT_TOKEN) {
     setSetting('telegram_bot_token', process.env.TELEGRAM_BOT_TOKEN);
   }
@@ -259,7 +279,7 @@ async function main() {
       if (!isDryRun) await new Promise(r => setTimeout(r, 3500));
       return submitLink({
         url: targetUrl,
-        pageId: pageId,
+        pageId: resolvedPageId,
         chatId: chatId,
         messageId: messageId,
         origin: 'telegram_cloud',
@@ -269,8 +289,8 @@ async function main() {
   ]);
   tunnelUrl = tunnelResult;
 
-  const selectedPage = pages.find(p => p.id === pageId) || pages[0];
-  const targetHandle = selectedPage?.handle || `@page_${pageId}`;
+  const selectedPage = resolvedPage;
+  const targetHandle = selectedPage?.handle || `@page_${resolvedPageId}`;
   const notifier = require('../src/core/notifier');
 
   if (enqueueResult.duplicate && enqueueResult.alreadyPublished && !isForce) {
@@ -350,39 +370,116 @@ async function main() {
   db.prepare("UPDATE publish_jobs SET status = 'queued', attempts = 0, error = '' WHERE id = ?").run(jobId);
   job.status = 'queued';
 
-  // 5. Process Job Immediately
+  // 5. Process Job Immediately — with real in-runner retry loop on transient network/tunnel blips!
+  //    CRITICAL: In serverless GitHub Actions, the VM shuts down when this script exits, so if
+  //    processJob() re-queues a transient error as status='queued' ('retry_wait'), we MUST retry
+  //    right here (and refresh the Cloudflare tunnel if needed) instead of silently exiting 0!
   if (!isDryRun) {
     const jobWorkerPool = require('../src/core/jobWorker');
-    console.log(`\n[Reposter Runner] 🚀 Executing Job #${jobId} end-to-end...`);
-    await jobWorkerPool.processJob(jobId, { forceInstant: true });
-    console.log(`[Reposter Runner] ✅ Job #${jobId} finished!`);
+    const MAX_CLOUD_ATTEMPTS = 3;
+    let finalJob = null;
 
-    const finalJob = db.prepare('SELECT * FROM publish_jobs WHERE id = ?').get(jobId);
-    if (finalJob && finalJob.status === 'published' && finalJob.permalink) {
-      const selectedPage = pages.find(p => p.id === pageId) || pages[0];
-      const alertMsg =
-        `🎉 <b>REEL IS LIVE ON INSTAGRAM!</b>\n\n` +
-        `📱 <b>Channel:</b> <code>${selectedPage.handle}</code> (${selectedPage.name})\n` +
-        `🌐 <b>Live Reel:</b> <a href="${finalJob.permalink}">${finalJob.permalink}</a>\n\n` +
-        `💡 <i>Autonomous cloud execution complete — posted while phone was locked.</i>`;
-      try {
-        await notifier.sendTelegramMessage(chatId, alertMsg, { disable_notification: false });
-        console.log(`[Reposter Runner] 📢 Sent audible completion push notification to Telegram chat ${chatId}`);
-      } catch (pushErr) {
-        console.warn(`[Reposter Runner] Push alert notice: ${pushErr.message}`);
+    for (let attempt = 1; attempt <= MAX_CLOUD_ATTEMPTS; attempt++) {
+      console.log(`\n[Reposter Runner] 🚀 Executing Job #${jobId} end-to-end (Attempt ${attempt}/${MAX_CLOUD_ATTEMPTS})...`);
+      await jobWorkerPool.processJob(jobId, { forceInstant: true });
+      finalJob = db.prepare('SELECT * FROM publish_jobs WHERE id = ?').get(jobId);
+
+      if (finalJob && finalJob.status === 'published') {
+        console.log(`[Reposter Runner] ✅ Job #${jobId} published live on attempt ${attempt}!`);
+        if (finalJob.permalink) {
+          const alertMsg =
+            `🎉 <b>REEL IS LIVE ON INSTAGRAM!</b>\n\n` +
+            `📱 <b>Channel:</b> <code>${selectedPage.handle}</code> (${selectedPage.name})\n` +
+            `🌐 <b>Live Reel:</b> <a href="${finalJob.permalink}">${finalJob.permalink}</a>\n\n` +
+            `💡 <i>Autonomous cloud execution complete — posted while phone was locked.</i>`;
+          try {
+            await notifier.sendTelegramMessage(chatId, alertMsg, { disable_notification: false });
+            console.log(`[Reposter Runner] 📢 Sent audible completion push notification to Telegram chat ${chatId}`);
+          } catch (pushErr) {
+            console.warn(`[Reposter Runner] Push alert notice: ${pushErr.message}`);
+          }
+        }
+        break;
+      }
+
+      if (finalJob && finalJob.status === 'failed') {
+        break;
+      }
+
+      // Transient retry_wait or unexpected non-terminal state
+      if (attempt < MAX_CLOUD_ATTEMPTS) {
+        const retryReason = finalJob?.error || `status=${finalJob?.status || 'unknown'}`;
+        console.warn(`[Reposter Runner] ⚠️ Attempt ${attempt} ended without publish (${retryReason}). Refreshing edge tunnel & retrying in 5s...`);
+        try {
+          if (messageId) {
+            await notifier.editTelegramMessage(
+              chatId,
+              messageId,
+              `⚡ <b>Agent 1 (Reposter Engine) Engaged:</b> <code>#${enqueueResult.shortcode || 'reel'}</code>\n` +
+              `📱 <b>Destination:</b> <code>${targetHandle}</code> (${selectedPage?.name || 'Destination'})\n\n` +
+              `🔄 <b>Auto-Retrying (${attempt + 1}/${MAX_CLOUD_ATTEMPTS}):</b> Recovering from temporary network/Meta hiccup...\n` +
+              `<i>Status: Running automatically in cloud — no action needed.</i>`
+            ).catch(() => {});
+          }
+        } catch (_) {}
+
+        // Refresh Cloudflare tunnel before retry in case the edge route dropped
+        try {
+          let tunnelHealthy = false;
+          if (tunnelUrl) {
+            try {
+              const hRes = await axios.get(`${tunnelUrl}/health`, { timeout: 3000 });
+              tunnelHealthy = hRes.status === 200;
+            } catch (_) {}
+          }
+          if (!tunnelHealthy) {
+            try { closeTunnel(); } catch (_) {}
+            tunnelUrl = await startTunnel(PORT).catch(() => null);
+            if (tunnelUrl) {
+              console.log(`[Reposter Runner] 🔄 Refreshed Cloudflare edge tunnel: ${tunnelUrl}`);
+            }
+          }
+        } catch (_) {}
+
+        await new Promise(r => setTimeout(r, 5000));
+        db.prepare("UPDATE publish_jobs SET status = 'queued' WHERE id = ?").run(jobId);
       }
     }
 
-    if (finalJob && finalJob.status === 'failed') {
+    // Never silently exit 0 if the job did NOT actually publish!
+    if (!finalJob || finalJob.status !== 'published') {
+      const failReason = finalJob?.error || `Cloud runner ended in unexpected state '${finalJob?.status || 'unknown'}' without publishing.`;
+      if (finalJob && finalJob.status !== 'failed') {
+        db.prepare("UPDATE publish_jobs SET status = 'failed', current_step = 'failed', error = ? WHERE id = ?").run(failReason, jobId);
+        // Notify Telegram directly since jobWorker did not send the terminal failure card yet
+        try {
+          const cleanErr = String(failReason).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const failMsg =
+            `❌ <b>Publishing Could Not Be Completed</b>\n` +
+            `📱 <b>Destination:</b> ${selectedPage?.name || 'Destination'} (<code>${targetHandle}</code>)\n` +
+            `🔗 <b>Post/Reel:</b> <code>#${enqueueResult.shortcode || 'reel'}</code>\n\n` +
+            `⚠️ <b>Reason:</b> ${cleanErr}\n\n` +
+            `💡 <i>Tap Retry Now below to try again immediately.</i>`;
+          const retryMarkup = {
+            inline_keyboard: [[{ text: '🔁 Retry Now', callback_data: `post:${pageId}:${enqueueResult.shortcode || ''}` }]]
+          };
+          if (messageId) {
+            await notifier.editTelegramMessage(chatId, messageId, failMsg, { reply_markup: retryMarkup }).catch(() => {});
+          } else {
+            await notifier.sendTelegramMessage(chatId, failMsg, { reply_markup: retryMarkup }).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
       try {
         const dataDir = path.join(__dirname, '..', 'data');
         if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-        fs.writeFileSync(path.join(dataDir, '.telegram_error_notified'), finalJob.error || 'Job failed');
+        fs.writeFileSync(path.join(dataDir, '.telegram_error_notified'), failReason);
       } catch (e) {}
 
       try { closeTunnel(); } catch (e) {}
       try { await new Promise((resolve) => server.close(resolve)); } catch (e) {}
-      console.error(`[Reposter Runner] ❌ Job #${jobId} failed: ${finalJob.error}`);
+      console.error(`[Reposter Runner] ❌ Job #${jobId} failed after ${MAX_CLOUD_ATTEMPTS} attempt(s): ${failReason}`);
       process.exit(1);
     }
   } else {

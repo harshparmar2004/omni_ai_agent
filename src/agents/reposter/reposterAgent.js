@@ -25,10 +25,23 @@ async function submitLink({
     throw new Error('Could not extract shortcode from Instagram URL');
   }
 
-  // Resolve target page
+  // Resolve target page (supports both exact DB id and canonical Telegram page IDs 1..7)
+  const CANONICAL_SLUGS = {
+    1: 'gta6',
+    2: 'movies',
+    3: 'clubbing',
+    4: 'cult_information',
+    5: 'cherry',
+    6: 'news',
+    7: 'flagship'
+  };
   let targetPage = null;
   if (pageId) {
     targetPage = getPageById(pageId);
+    if (!targetPage && CANONICAL_SLUGS[Number(pageId)]) {
+      const allPages = getPages();
+      targetPage = allPages.find(p => p.slug === CANONICAL_SLUGS[Number(pageId)]) || null;
+    }
   } else {
     const activePages = getPages({ isActiveOnly: true });
     targetPage = activePages[0];
@@ -38,7 +51,10 @@ async function submitLink({
     throw new Error('No active Instagram destination page available');
   }
 
-  const cleanUrl = `https://www.instagram.com/p/${shortcode}/`;
+  const isReelUrl = /\/(?:reel|reels)\//i.test(url);
+  const cleanUrl = isReelUrl
+    ? `https://www.instagram.com/reel/${shortcode}/`
+    : `https://www.instagram.com/p/${shortcode}/`;
 
   const result = await enqueueJob({
     agent: 'reposter',
