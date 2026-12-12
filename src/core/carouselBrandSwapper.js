@@ -90,20 +90,36 @@ function hexToRgb(hex) {
 function resolveThemeAccent(page = {}, explicitAccentHex = null) {
   const THEME_PALETTE = {
     video_essay: { hex: '#CCFF00', label: 'Cult Electric Lime' },
+    informative_cult: { hex: '#CCFF00', label: 'Cult Electric Lime' },
     clubbing: { hex: '#39FF14', label: 'Clubbing Cult Neon Green' },
+    nightlife_party: { hex: '#FF007F', label: 'Electric Hot Pink' },
     movies: { hex: '#FFB703', label: 'Cinematic Gold' },
+    fashion_editorial: { hex: '#D4AF37', label: 'Champagne Gold' },
+    wealth_crypto: { hex: '#10B981', label: 'Emerald Mint' },
+    psychology_depth: { hex: '#8B5CF6', label: 'Royal Violet' },
+    ai_showcase: { hex: '#7C5CFF', label: 'Electric Indigo' },
+    fitness_beast: { hex: '#EF4444', label: 'Crimson Red' },
+    travel_cinema: { hex: '#F97316', label: 'Sunset Tangerine' },
+    organizing_home: { hex: '#84A98C', label: 'Sage Green' },
+    concert_tag: { hex: '#FFD23F', label: 'Stage Gold' },
     news_broadcast: { hex: '#FF1E2D', label: 'Broadcast Crimson' },
     gta6: { hex: '#F72585', label: 'Vice City Magenta' },
     cherry: { hex: '#FF3366', label: 'Cherry Rose' }
   };
 
-  let theme = 'video_essay';
-  try {
-    const { resolvePageTheme } = require('../utils/ffmpegHelper');
-    if (typeof resolvePageTheme === 'function') {
-      theme = resolvePageTheme(page);
-    }
-  } catch (_) {}
+  const explicitThemeKey = String(
+    page.theme_style || page.brand_theme || page.niche_theme || page.template_preset || ''
+  ).toLowerCase().trim();
+
+  let theme = THEME_PALETTE[explicitThemeKey] ? explicitThemeKey : 'video_essay';
+  if (!THEME_PALETTE[explicitThemeKey]) {
+    try {
+      const { resolvePageTheme } = require('../utils/ffmpegHelper');
+      if (typeof resolvePageTheme === 'function') {
+        theme = resolvePageTheme(page);
+      }
+    } catch (_) {}
+  }
 
   const customHex = explicitAccentHex || page.accent_color || page.theme_color || null;
   const chosenHex = (customHex && hexToRgb(customHex))
@@ -653,48 +669,84 @@ function findTextBoundedHueClustersOnLine(data, W, H, lineY0, lineY1, scanX0, sc
     const cw = cl.x1 - cl.x0;
     if (cw < Math.max(12, Math.round(lh * 0.35)) || cw > W * 0.65) continue;
 
-    // Count vivid pixels inside cluster vs immediately above & below cluster (vertical text-boundedness check!)
-    let insideHits = 0;
-    let minHitY = y1;
-    let maxHitY = y0;
+    // Extract the primary contiguous vertical text band inside [y0..y1] so disconnected background
+    // glow below/above a line (e.g. bright window reflection under "ELON") never inflates the box or border!
+    const rowCounts = new Int32Array(lh);
     for (let y = y0; y < y1; y++) {
+      let rCnt = 0;
       for (let x = cl.x0; x < cl.x1; x++) {
-        if (isVividTarget(x, y)) {
-          insideHits++;
-          if (y < minHitY) minHitY = y;
-          if (y > maxHitY) maxHitY = y;
-        }
+        if (isVividTarget(x, y)) rCnt++;
+      }
+      rowCounts[y - y0] = rCnt;
+    }
+    const minRowPx = Math.max(2, Math.round(cw * 0.03));
+    let bestBand = null;
+    let curStart = -1;
+    let curEnd = -1;
+    let curHits = 0;
+    let emptyGap = 0;
+    const flushBand = () => {
+      if (curStart >= 0 && curHits > (bestBand ? bestBand.hits : 0)) {
+        bestBand = { y0: y0 + curStart, y1: y0 + curEnd + 1, hits: curHits };
+      }
+      curStart = -1;
+      curEnd = -1;
+      curHits = 0;
+      emptyGap = 0;
+    };
+    for (let ry = 0; ry < lh; ry++) {
+      if (rowCounts[ry] >= minRowPx) {
+        if (curStart < 0) curStart = ry;
+        curEnd = ry;
+        curHits += rowCounts[ry];
+        emptyGap = 0;
+      } else if (curStart >= 0) {
+        emptyGap++;
+        if (emptyGap >= 4) flushBand();
       }
     }
-    const insideDensity = insideHits / Math.max(1, cw * lh);
-    if (insideHits < 35 || insideDensity < 0.08) continue;
+    flushBand();
+    if (!bestBand) continue;
 
-    // Check 10px margin strips directly above (y0-14..y0-4) and below (y1+4..y1+14):
-    // Real headline glyphs are isolated inside [y0..y1], whereas blue walls/shirts continue smoothly above/below!
-    let borderHits = 0;
-    let borderTotal = 0;
-    const aboveY0 = Math.max(0, y0 - Math.max(10, Math.round(lh * 0.38)));
-    const aboveY1 = Math.max(0, y0 - 4);
-    const belowY0 = Math.min(H, y1 + 4);
-    const belowY1 = Math.min(H, y1 + Math.max(10, Math.round(lh * 0.38)));
+    const bandY0 = bestBand.y0;
+    const bandY1 = bestBand.y1;
+    const bandH = Math.max(1, bandY1 - bandY0);
+    const insideHits = bestBand.hits;
+    const insideDensity = insideHits / Math.max(1, cw * bandH);
+    if (insideHits < 35 || insideDensity < 0.08 || bandH < 12) continue;
+
+    // Check tight margin strips immediately above (bandY0-12..bandY0-2) and below (bandY1+2..bandY1+12):
+    // Real headline glyphs sit in an isolated horizontal band (aboveDensity & belowDensity near zero),
+    // whereas continuous blue walls/shirts continue smoothly both above AND below the band!
+    let aboveHits = 0, aboveTotal = 0;
+    let belowHits = 0, belowTotal = 0;
+    const marginH = Math.max(10, Math.min(24, Math.round(bandH * 0.34)));
+    const aboveY0 = Math.max(0, bandY0 - marginH - 2);
+    const aboveY1 = Math.max(0, bandY0 - 2);
+    const belowY0 = Math.min(H, bandY1 + 2);
+    const belowY1 = Math.min(H, bandY1 + marginH + 2);
     for (let x = cl.x0; x < cl.x1; x += 2) {
       for (let y = aboveY0; y < aboveY1; y += 2) {
-        borderTotal++;
-        if (isVividTarget(x, y)) borderHits++;
+        aboveTotal++;
+        if (isVividTarget(x, y)) aboveHits++;
       }
       for (let y = belowY0; y < belowY1; y += 2) {
-        borderTotal++;
-        if (isVividTarget(x, y)) borderHits++;
+        belowTotal++;
+        if (isVividTarget(x, y)) belowHits++;
       }
     }
-    const borderDensity = borderTotal > 0 ? (borderHits / borderTotal) : 0;
-    if (borderDensity > insideDensity * 0.55 && borderDensity > 0.14) continue;
+    const aboveDensity = aboveTotal > 0 ? (aboveHits / aboveTotal) : 0;
+    const belowDensity = belowTotal > 0 ? (belowHits / belowTotal) : 0;
+    const avgBorderDensity = (aboveDensity + belowDensity) / 2;
+    const minBorderDensity = Math.min(aboveDensity, belowDensity);
+    if (minBorderDensity > 0.14) continue;
+    if (avgBorderDensity > insideDensity * 0.55 && avgBorderDensity > 0.16 && minBorderDensity > 0.05) continue;
 
     verified.push({
       x0: cl.x0,
-      y0: Math.max(y0, minHitY - 2),
+      y0: Math.max(y0, bandY0 - 2),
       x1: cl.x1,
-      y1: Math.min(y1, maxHitY + 2)
+      y1: Math.min(y1, bandY1 + 2)
     });
   }
   return verified;
@@ -782,27 +834,38 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
   }
 
   // MODE 1C: Universal Dark-Card Full-Slide Theme Harmonizer (Y = 14%..98%)
-  // Catches colored headings, subheadings & swipe arrows ANYWHERE on dark editorial/infographic slides
-  // (e.g. @theaifocus orange upper heading "1. P VS NP (THE CYBERSECURITY PROBLEM)" at Y=26%..40% + ">>>" at Y=95%!)
+  // Catches colored headings, subheadings & swipe arrows ANYWHERE on TRUE flat dark graphic/infographic cards
+  // (e.g. @theaifocus orange upper heading "1. P VS NP" + ">>>" arrows), while STRICTLY protecting live photos & human faces!
   const earlySlideRole = options.slideRole || 'editorial_news_card';
   if (earlySlideRole !== 'tweet_or_meme_screenshot' && earlySlideRole !== 'text_document_prompt') {
     const bodyY0 = Math.round(H * 0.14);
     const bodyY1 = Math.round(H * 0.98);
+    const upperY1 = Math.round(H * 0.48);
     let bodyDarkPx = 0, bodyTotalPx = 0;
+    let upperDarkPx = 0, upperTotalPx = 0;
     for (let y = bodyY0; y < bodyY1; y += 4) {
       const rowOff = y * W * 4;
+      const inUpper = y < upperY1;
       for (let x = Math.round(W * 0.04); x < Math.round(W * 0.96); x += 4) {
         const p = rowOff + x * 4;
         const luma = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
-        if (luma < 45) bodyDarkPx++;
+        const isDeepBlack = luma < 38;
+        if (isDeepBlack) bodyDarkPx++;
         bodyTotalPx++;
+        if (inUpper) {
+          if (isDeepBlack) upperDarkPx++;
+          upperTotalPx++;
+        }
       }
     }
-    const isSolidDarkEditorialCard = bodyTotalPx > 0 && (bodyDarkPx / bodyTotalPx) >= 0.62;
+    const bodyDarkFrac = bodyTotalPx > 0 ? (bodyDarkPx / bodyTotalPx) : 0;
+    const upperDarkFrac = upperTotalPx > 0 ? (upperDarkPx / upperTotalPx) : 0;
+    // True flat dark infographic/text cards are >=72% deep-black overall AND >=68% deep-black in the upper half
+    // (rejects live portrait photos like dark-suit politicians/interviews where faces fill the upper half!)
+    const isSolidDarkEditorialCard = bodyDarkFrac >= 0.72 && upperDarkFrac >= 0.68;
 
     if (isSolidDarkEditorialCard) {
       const darkAccentRows = [];
-      const darkRowStats = new Map();
       for (let y = bodyY0; y < bodyY1; y += 2) {
         let accentPx = 0, darkPx = 0, rowTotal = 0;
         const rowOff = y * W * 4;
@@ -814,24 +877,22 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
           const chroma = maxCh - minCh;
           const luma = r * 0.299 + g * 0.587 + b * 0.114;
           rowTotal++;
-          if (luma < 50) darkPx++;
-          else if (chroma >= 44 && maxCh >= 100) {
+          if (luma < 45) darkPx++;
+          else if (chroma >= 52 && maxCh >= 115) {
             const hsl = rgbToHsl(r, g, b);
-            if (hsl.s >= 0.34 && hueDistance(hsl.h, themeAccent.h) >= 18) {
+            if (hsl.s >= 0.42 && hueDistance(hsl.h, themeAccent.h) >= 18) {
               accentPx++;
             }
           }
         }
         const aFrac = accentPx / Math.max(1, rowTotal);
         const dFrac = darkPx / Math.max(1, rowTotal);
-        darkRowStats.set(y, { aFrac, dFrac });
-        // Catch both full-width headings (aFrac >= 0.05) and small colored swipe arrows/badges (aFrac >= 0.012 on >=75% pure black)
-        if ((aFrac >= 0.035 && dFrac >= 0.28) || (aFrac >= 0.010 && dFrac >= 0.72)) {
+        // True graphic text/arrows on dark cards have high black spacing (>=55% dark per row)
+        if ((aFrac >= 0.028 && dFrac >= 0.52) || (aFrac >= 0.008 && dFrac >= 0.78)) {
           darkAccentRows.push(y);
         }
       }
 
-      // Group contiguous colored bands across the full dark card
       const darkSpans = [];
       for (const y of darkAccentRows) {
         const prev = darkSpans[darkSpans.length - 1];
@@ -845,15 +906,21 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       let dcMinY = H, dcMaxY = 0;
       for (const sp of darkSpans) {
         const sh = sp.y1 - sp.y0;
-        if (sh < 12 || sh > Math.round(H * 0.28)) continue;
+        if (sh < 10 || sh > Math.round(H * 0.22)) continue;
         const rx0 = Math.round(W * 0.01);
         const ry0 = Math.max(bodyY0, sp.y0 - 6);
         const rx1 = Math.round(W * 0.99);
         const ry1 = Math.min(H, sp.y1 + 6);
+        // Reject any band containing a solid bright photo/face blob (must have >=56% dark background around text strokes!)
+        const spanDark = computeDarkPixelRatio(data, W, H, rx0, ry0, rx1, ry1);
+        if (spanDark < 0.56) continue;
         const bandDom = findDominantHueInRegion(data, W, H, rx0, ry0, rx1, ry1);
-        if (!bandDom.found || bandDom.dominance < 0.52 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
-        const px = remapHueInBox(data, W, H, rx0, ry0, rx1, ry1, bandDom.hue, themeAccent, 54, { strictTextOnly: false });
-        if (px >= 60) {
+        if (!bandDom.found || bandDom.dominance < 0.56 || hueDistance(bandDom.hue, themeAccent.h) < 18) continue;
+        // Never blindly remap warm muted skin tones (only ultra-vivid graphic orange/gold headings!)
+        const isWarmRange = bandDom.hue >= 10 && bandDom.hue <= 44;
+        if (isWarmRange && bandDom.dominance < 0.68) continue;
+        const px = remapHueInBox(data, W, H, rx0, ry0, rx1, ry1, bandDom.hue, themeAccent, 50, { strictTextOnly: true });
+        if (px >= 50) {
           dcRecoloredPx += px;
           dcLastHue = Math.round(bandDom.hue);
           dcBoxes.push({ x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
@@ -862,7 +929,7 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         }
       }
 
-      if (dcRecoloredPx >= 120) {
+      if (dcRecoloredPx >= 100) {
         ctx.putImageData(imgObj, 0, 0);
         return {
           recolored: true,
@@ -879,21 +946,22 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
     }
   }
 
-  // MODE 2: Universal Multi-Panel / Non-Divider Editorial Slide (works on 3-panel collages, cover cards & single photos!)
-  // Scans 3 overlapping vertical bands (upper/middle/lower), groups words into tight headline lines/blocks,
-  // and remaps STRICTLY inside each confirmed colored word's tight bounding box — ZERO bleed into jackets/skies/photos!
+  // MODE 2: Universal Multi-Panel / Non-Divider Editorial Slide (works on 2-panel split screens, 3-panel collages, cover cards & single photos!)
+  // Scans overlapping vertical bands covering the FULL slide (6%..100%, ZERO mid-slide blind spots!),
+  // groups words into tight headline lines/blocks, and remaps STRICTLY inside each confirmed colored word's tight box!
   if (!worker) return { recolored: false, mode: 'none' };
 
   const { createCanvas } = require('@napi-rs/canvas');
   const candidateBands = [
     { name: 'top_strip', sy: Math.round(H * 0.06), sh: Math.round(H * 0.18) },
-    { name: 'panel1_strip', sy: Math.round(H * 0.21), sh: Math.round(H * 0.135) },
+    { name: 'panel1_strip', sy: Math.round(H * 0.21), sh: Math.round(H * 0.15) },
+    { name: 'mid_split_strip', sy: Math.round(H * 0.34), sh: Math.round(H * 0.23) },
     { name: 'panel2_strip', sy: Math.round(H * 0.54), sh: Math.round(H * 0.175) },
     { name: 'lower_headline_strip', sy: Math.round(H * 0.68), sh: Math.round(H * 0.20) },
     { name: 'lower_strip', sy: Math.round(H * 0.62), sh: H - Math.round(H * 0.62) }
   ];
 
-  const minWordH = Math.max(24, Math.round(H * 0.020));
+  const minWordH = Math.max(20, Math.round(H * 0.017));
   const maxWordH = Math.round(H * 0.115);
   const allBigWords = [];
 
@@ -1025,7 +1093,7 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         if (bh > bw * 2.6 && alphaClean.length > 1) continue;
 
         const isAlphaWord = alphaClean.length >= 2 && /^[a-z0-9'-]+$/i.test(rawText.replace(/[.,:!?$%]+$/g, '')) && /[a-z]/i.test(alphaClean) && conf >= 52 && bw >= 18;
-        const isNumberToken = /^[$€£₹]?\d[\d,.]*[kmb%+]?$/i.test(clean) && conf >= 34 && bw >= 14;
+        const isNumberToken = /^[$€£₹]?\d[\d,.]*[kmb%+]?$/i.test(clean) && conf >= (/^[$€£₹]/.test(clean) ? 18 : 30) && bw >= 12;
         if (!isAlphaWord && !isNumberToken) continue;
 
         pushUniqueWord({
@@ -1070,11 +1138,14 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
 
     const minBright = Math.max(18, Math.round(w.bw * w.bh * 0.08));
     if (brightPx < minBright) continue;
-    // Real headline letters have crisp dark spacing/drop-shadow around strokes (rejects smooth bright faces/walls!)
-    const darkRatio = totalPx > 0 ? (darkContrastPx / totalPx) : 0;
-    if (darkRatio < 0.14) continue;
-
     const coloredRatio = satBrightPx / brightPx;
+    const isWarmSkinHue = wordDom.found && wordDom.hue >= 10 && wordDom.hue <= 44;
+    const isVividNonSkin = Boolean(wordDom.found && !isWarmSkinHue && coloredRatio >= 0.34 && wordDom.dominance >= 0.56);
+    // Real headline letters have crisp dark spacing/drop-shadow around strokes (rejects smooth bright faces/walls!),
+    // while vivid non-skin blue/cyan/purple text over bright white walls (e.g. ELON / GREG BROCKMAN) only needs a thin shadow (>=0.03)!
+    const darkRatio = totalPx > 0 ? (darkContrastPx / totalPx) : 0;
+    if (darkRatio < (isVividNonSkin ? 0.03 : 0.14)) continue;
+
     if (coloredRatio < 0.14) {
       classifiedWords.push({ ...w, kind: 'neutral', coloredRatio });
     } else if (
@@ -1083,9 +1154,9 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       wordDom.dominance >= 0.58 &&
       hueDistance(wordDom.hue, themeAccent.h) >= 18
     ) {
-      // Reject warm muted skin-tone range (hue 10..42 deg) unless extraordinarily vivid (>80% saturation)
-      const isWarmSkinHue = wordDom.hue >= 10 && wordDom.hue <= 42;
-      if (isWarmSkinHue && coloredRatio < 0.55) continue;
+      // Strictly reject warm skin-tone range (10..44 deg) on short/lowercase OCR hallucinations (prevents green faces!)
+      const isUppercaseRealWord = w.clean.length >= 3 && w.text === w.text.toUpperCase() && /[A-Z]{2,}/.test(w.text);
+      if (isWarmSkinHue && (!isUppercaseRealWord || coloredRatio < 0.68 || darkRatio < 0.25)) continue;
       classifiedWords.push({ ...w, kind: 'colored', hue: wordDom.hue, coloredRatio });
     }
   }
@@ -1205,13 +1276,15 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       ? (slidePrimaryHue !== null && hueDistance(coloreds[0].hue, slidePrimaryHue) <= 45 ? slidePrimaryHue : coloreds[0].hue)
       : slidePrimaryHue;
 
-    // If OCR read >= 2 crisp neutral white words on this headline line (e.g. "BILLIONAIRE AT" or "STARTED ... AT 25")
-    // but missed the adjacent colored word ("41", "22", "GOOGLE", "BILLIONAIRE"), discover its vivid hue right on the line!
-    if (blkPrimaryHue === null && neutrals.length >= 2) {
+    // If OCR read >= 2 crisp neutral white words on this headline line (e.g. "BILLIONAIRE AT" or "ANNUAL SALARY")
+    // but missed the adjacent colored word ("$1", "41", "GOOGLE"), discover its vivid hue right on the line!
+    // Require real >=3-char words to avoid 2-letter OCR face noise like "re" triggering skin-hue remaps!
+    const realNeutralWords = neutrals.filter(w => w.clean.length >= 3 && /[A-Za-z]{2,}/.test(w.text));
+    if (blkPrimaryHue === null && realNeutralWords.length >= 2) {
       const scanX0 = Math.max(0, Math.round(blk.x0 - blk.avgH * 6.5));
       const scanX1 = Math.min(W, Math.round(blk.x1 + blk.avgH * 6.5));
       const lineDom = findDominantHueInRegion(data, W, H, scanX0, Math.max(0, blk.y0 - 2), scanX1, Math.min(H, blk.y1 + 2));
-      const isWarmMutedSkin = lineDom.hue >= 10 && lineDom.hue <= 36 && lineDom.satRatio < 0.045;
+      const isWarmMutedSkin = lineDom.hue >= 10 && lineDom.hue <= 44;
       if (
         lineDom.found &&
         lineDom.dominance >= 0.55 &&
@@ -1222,8 +1295,6 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
         blkPrimaryHue = lineDom.hue;
       }
     }
-
-    if (blkPrimaryHue === null && coloreds.length === 0) continue;
 
     const alreadyCovered = [];
     for (const cw of coloreds) {
@@ -1238,19 +1309,38 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
       }
     }
 
-    if (blkPrimaryHue === null || hueDistance(blkPrimaryHue, themeAccent.h) < 18) continue;
-
-    // 2. Baseline Tail & Gap Glyph Scanner: catches short colored digits ("41", "22", "30") or bright-wall words
-    //    ("AMAZON", "GOOGLE", "INVESTING", "BILLIONAIRE") sitting right on the same confirmed headline line if OCR missed them!
+    // 2. Baseline Tail & Gap Glyph Scanner: catches short colored symbols/digits ("$1", "41", "22", "30") or bright-wall words
+    //    ("AMAZON", "GOOGLE", "SAM ALTMAN", "ELON MUSK") sitting on ANY line of a confirmed headline block!
+    //    Runs per-line hue discovery when blkPrimaryHue is already our theme hue (e.g. multi-color headlines or "$1" beside already-lime words).
+    const blockHasNonThemeHue = blkPrimaryHue !== null && hueDistance(blkPrimaryHue, themeAccent.h) >= 18;
     for (const ln of blk.lines) {
       const lnNeutrals = ln.words.filter(w => w.kind === 'neutral');
-      if (lnNeutrals.length < 1) continue;
-      if (ln.words.length < 2 && lnNeutrals.length < 2) continue;
+      if (lnNeutrals.length < 1 && ln.words.length < 1) continue;
 
-      const scanX0 = Math.max(0, Math.round(ln.x0 - ln.avgH * 6.5));
-      const scanX1 = Math.min(W, Math.round(ln.x1 + ln.avgH * 6.5));
+      const scanX0 = Math.max(0, Math.min(blk.x0 - 20, Math.round(ln.x0 - ln.avgH * 6.5)));
+      const scanX1 = Math.min(W, Math.max(blk.x1 + 20, Math.round(ln.x1 + ln.avgH * 6.5)));
+
+      let targetLineHue = blockHasNonThemeHue ? blkPrimaryHue : null;
+      if (targetLineHue === null) {
+        const realLnNeutrals = lnNeutrals.filter(w => w.clean.length >= 3 && /[A-Za-z]{2,}/.test(w.text));
+        if (realLnNeutrals.length >= 1) {
+          const lnDom = findDominantHueInRegion(data, W, H, scanX0, Math.max(0, ln.y0 - 2), scanX1, Math.min(H, ln.y1 + 2));
+          const isWarmSkin = lnDom.hue >= 10 && lnDom.hue <= 44;
+          if (
+            lnDom.found &&
+            lnDom.dominance >= 0.45 &&
+            lnDom.satRatio >= 0.015 &&
+            hueDistance(lnDom.hue, themeAccent.h) >= 22 &&
+            !isWarmSkin
+          ) {
+            targetLineHue = lnDom.hue;
+          }
+        }
+      }
+      if (targetLineHue === null) continue;
+
       const lineClusters = findTextBoundedHueClustersOnLine(
-        data, W, H, ln.y0 - 3, ln.y1 + 3, scanX0, scanX1, blkPrimaryHue, 38
+        data, W, H, ln.y0 - 4, ln.y1 + 4, scanX0, scanX1, targetLineHue, 42
       );
       for (const cl of lineClusters) {
         // Skip if already covered by an OCR colored word box
@@ -1262,7 +1352,7 @@ async function recolorEditorialHeadlineTheme(ctx, img, W, H, options = {}) {
           return (ix1 > ix0 && iy1 > iy0) && ((ix1 - ix0) >= (cl.x1 - cl.x0) * 0.5);
         });
         if (!dup) {
-          remapTightWordBox(cl, blkPrimaryHue, '[GLYPH]');
+          remapTightWordBox(cl, targetLineHue, '[GLYPH]');
           alreadyCovered.push(cl);
         }
       }
@@ -2237,34 +2327,49 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
       // (catches embossed white-with-grey-shadow watermarks like @technology on pure white paper!)
       const rawId = ctx.getImageData(0, 0, outW, outH);
       const rawD = rawId.data;
+      const contentY0 = Math.max(0, padY);
+      const contentY1 = Math.max(contentY0 + 1, outH - padY);
+      const sampleX0 = z.name.includes('right') ? Math.round(outW * 0.45) : 0;
+      const sampleX1 = z.name.includes('left') ? Math.round(outW * 0.55) : outW;
       let lumaSum = 0;
       let lumaSamples = 0;
-      for (let i = 0; i < rawD.length; i += 16) {
-        lumaSum += rawD[i] * 0.299 + rawD[i + 1] * 0.587 + rawD[i + 2] * 0.114;
-        lumaSamples++;
+      for (let y = contentY0; y < contentY1; y += 2) {
+        for (let x = sampleX0; x < sampleX1; x += 2) {
+          const p = (y * outW + x) * 4;
+          lumaSum += rawD[p] * 0.299 + rawD[p + 1] * 0.587 + rawD[p + 2] * 0.114;
+          lumaSamples++;
+        }
       }
       const zoneAvgLuma = lumaSamples > 0 ? lumaSum / lumaSamples : 0;
 
-      if (zoneAvgLuma > 205 && (z.name.includes('corner') || z.name === 'top_bar' || z.name === 'bottom_bar')) {
+      if (zoneAvgLuma > 160 && (z.name.includes('corner') || z.name.includes('edge_strip') || z.name === 'top_bar' || z.name === 'bottom_bar')) {
         // High-contrast dark-shadow booster + 1px dilation for faint white-on-white embossed corner logos
+        // (catches white-outlined TECHNOLOGY over bright white windows, lampshades, skies, and flags!)
         const cShadow = createCanvas(outW, outH);
         const ctxS = cShadow.getContext('2d');
         const idS = ctxS.createImageData(outW, outH);
         const dS = idS.data;
+        const shadowThresh = Math.min(240, Math.max(175, Math.round(zoneAvgLuma - 12)));
         const mask = new Uint8Array(outW * outH);
-        for (let idx = 0, p = 0; p < rawD.length; idx++, p += 4) {
-          const luma = rawD[p] * 0.299 + rawD[p + 1] * 0.587 + rawD[p + 2] * 0.114;
-          if (luma < 244) mask[idx] = 1;
+        for (let y = contentY0; y < contentY1; y++) {
+          for (let x = 0; x < outW; x++) {
+            const p = (y * outW + x) * 4;
+            const luma = rawD[p] * 0.299 + rawD[p + 1] * 0.587 + rawD[p + 2] * 0.114;
+            if (luma < shadowThresh) mask[y * outW + x] = 1;
+          }
         }
-        // Dilate shadow pixels by 1px to solidify crisp embossed letter outlines for Tesseract
+        // Dilate shadow pixels by 1px strictly inside contentY0..contentY1 (keep padY pure white!)
         for (let y = 0; y < outH; y++) {
           for (let x = 0; x < outW; x++) {
-            let hit = mask[y * outW + x];
-            if (!hit) {
-              if (x > 0 && mask[y * outW + x - 1]) hit = 1;
-              else if (x + 1 < outW && mask[y * outW + x + 1]) hit = 1;
-              else if (y > 0 && mask[(y - 1) * outW + x]) hit = 1;
-              else if (y + 1 < outH && mask[(y + 1) * outW + x]) hit = 1;
+            let hit = 0;
+            if (y >= contentY0 && y < contentY1) {
+              hit = mask[y * outW + x];
+              if (!hit) {
+                if (x > 0 && mask[y * outW + x - 1]) hit = 1;
+                else if (x + 1 < outW && mask[y * outW + x + 1]) hit = 1;
+                else if (y > contentY0 && mask[(y - 1) * outW + x]) hit = 1;
+                else if (y + 1 < contentY1 && mask[(y + 1) * outW + x]) hit = 1;
+              }
             }
             const v = hit ? 0 : 255;
             const o = (y * outW + x) * 4;
@@ -2272,7 +2377,7 @@ async function detectSourceBrandLocationsOnSlide(img, sourceUsername, worker, ex
           }
         }
         ctxS.putImageData(idS, 0, 0);
-        // Prioritize shadow-boosted variant FIRST on pure white document corners!
+        // Prioritize shadow-boosted variant FIRST on bright white corners!
         variants.unshift(cShadow.toBuffer('image/png'));
       }
 
@@ -2963,7 +3068,11 @@ function drawCornerBrandLockup(ctx, W, H, opts) {
  * Only confirms a corner watermark when zoomed OCR matches sourceUsername, extraTerms, or an explicit non-tweet @handle.
  */
 async function verifySiblingCornerByHighZoomOcr(img, W, H, normHint, sourceUsername, extraTerms, worker, ownHandle = '') {
-  if (!normHint || !worker) return null;
+  if (
+    !normHint || !worker ||
+    !Number.isFinite(normHint.nx0) || !Number.isFinite(normHint.ny0) ||
+    !Number.isFinite(normHint.nx1) || !Number.isFinite(normHint.ny1)
+  ) return null;
   const padX = Math.round(W * 0.03);
   const padY = Math.round(H * 0.015);
   const sx = Math.max(0, Math.floor(normHint.nx0 * W) - padX);
@@ -2996,11 +3105,51 @@ async function verifySiblingCornerByHighZoomOcr(img, W, H, normHint, sourceUsern
   }
   ctxIso.putImageData(id, 0, 0);
 
+  // Also build un-stretched shadow-boosted variant for faint white-on-white sky/flag corner logos (e.g. TECHNOLOGY over white sky!)
+  const sxScale = 2.4, syScale = 4.2, unPadY = 16;
+  const uW = Math.round(sw * sxScale);
+  const uH = Math.round(sh * syScale) + unPadY * 2;
+  const cUn = createCanvas(uW, uH);
+  const ctxUn = cUn.getContext('2d');
+  ctxUn.fillStyle = '#FFFFFF';
+  ctxUn.fillRect(0, 0, uW, uH);
+  ctxUn.drawImage(img, sx, sy, sw, sh, 0, unPadY, uW, uH - unPadY * 2);
+  const idUn = ctxUn.getImageData(0, 0, uW, uH);
+  const dUn = idUn.data;
+  let brightLumaSum = 0, brightSamples = 0, edgeCount = 0;
+  for (let i = 0; i < dUn.length; i += 16) {
+    brightLumaSum += dUn[i] * 0.299 + dUn[i + 1] * 0.587 + dUn[i + 2] * 0.114;
+    brightSamples++;
+  }
+  const avgRoiLuma = brightSamples > 0 ? (brightLumaSum / brightSamples) : 128;
+  for (let y = unPadY + 1; y < uH - unPadY - 1; y += 2) {
+    for (let x = 1; x < uW - 1; x += 2) {
+      const p = (y * uW + x) * 4;
+      const pR = p + 4;
+      const pD = ((y + 1) * uW + x) * 4;
+      const diff = Math.abs(dUn[p] - dUn[pR]) + Math.abs(dUn[p] - dUn[pD]);
+      if (diff >= 18) edgeCount++;
+    }
+  }
+  // Shadow/edge isolate for bright white-on-white corners
+  for (let i = 0; i < dUn.length; i += 4) {
+    const luma = dUn[i] * 0.299 + dUn[i + 1] * 0.587 + dUn[i + 2] * 0.114;
+    const v = avgRoiLuma > 180 ? (luma < 238 ? 0 : 255) : (luma > 185 ? 0 : 255);
+    dUn[i] = v; dUn[i + 1] = v; dUn[i + 2] = v; dUn[i + 3] = 255;
+  }
+  ctxUn.putImageData(idUn, 0, 0);
+
   const ownClean = String(ownHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-  for (const buf of [c.toBuffer('image/png'), cIso.toBuffer('image/png')]) {
+  const ocrCandidates = [
+    { buf: c.toBuffer('image/png'), mx: scale, my: scale, py: 0 },
+    { buf: cIso.toBuffer('image/png'), mx: scale, my: scale, py: 0 },
+    { buf: cUn.toBuffer('image/png'), mx: sxScale, my: syScale, py: unPadY }
+  ];
+
+  for (const cand of ocrCandidates) {
     try {
-      const res = await worker.recognize(buf, {}, { blocks: true });
+      const res = await worker.recognize(cand.buf, {}, { blocks: true });
       const words = extractWordsFromTesseract(res.data);
       const joined = words.map(w => w.text).join(' ');
       if (isTweetOrMetadataNoise(joined)) return null;
@@ -3013,10 +3162,10 @@ async function verifySiblingCornerByHighZoomOcr(img, W, H, normHint, sourceUsern
           text: m.text,
           score: m.score,
           bbox: {
-            x0: Math.round(sx + m.bbox.x0 / scale),
-            y0: Math.round(sy + m.bbox.y0 / scale),
-            x1: Math.round(sx + m.bbox.x1 / scale),
-            y1: Math.round(sy + m.bbox.y1 / scale)
+            x0: Math.round(sx + m.bbox.x0 / cand.mx),
+            y0: Math.round(sy + Math.max(0, m.bbox.y0 - cand.py) / cand.my),
+            x1: Math.round(sx + m.bbox.x1 / cand.mx),
+            y1: Math.round(sy + Math.max(1, m.bbox.y1 - cand.py) / cand.my)
           }
         };
       }
@@ -3031,15 +3180,32 @@ async function verifySiblingCornerByHighZoomOcr(img, W, H, normHint, sourceUsern
             text: t,
             score: 0.90,
             bbox: {
-              x0: Math.round(sx + w.bbox.x0 / scale),
-              y0: Math.round(sy + w.bbox.y0 / scale),
-              x1: Math.round(sx + w.bbox.x1 / scale),
-              y1: Math.round(sy + w.bbox.y1 / scale)
+              x0: Math.round(sx + w.bbox.x0 / cand.mx),
+              y0: Math.round(sy + Math.max(0, w.bbox.y0 - cand.py) / cand.my),
+              x1: Math.round(sx + w.bbox.x1 / cand.mx),
+              y1: Math.round(sy + Math.max(1, w.bbox.y1 - cand.py) / cand.my)
             }
           };
         }
       }
     } catch (_) {}
+  }
+
+  // Strong Sibling Corner Consensus Fallback (for faint white-on-white sky/window/flag logos where OCR fails):
+  // If >= 3 sibling slides in this EXACT carousel confirmed the competitor logo at this exact corner coordinate
+  // AND there is visible edge/shadow activity inside the corner ROI, apply the verified consensus swap!
+  if ((normHint.confirmCount || 0) >= 3 && edgeCount >= 40) {
+    return {
+      zone: normHint.zone || 'sibling_verified_corner',
+      text: '[SIBLING_CONSENSUS_CORNER]',
+      score: 0.88,
+      bbox: {
+        x0: Math.max(0, Math.floor(normHint.nx0 * W)),
+        y0: Math.max(0, Math.floor(normHint.ny0 * H)),
+        x1: Math.min(W - 1, Math.ceil(normHint.nx1 * W)),
+        y1: Math.min(H - 1, Math.ceil(normHint.ny1 * H))
+      }
+    };
   }
   return null;
 }
@@ -3234,6 +3400,7 @@ async function brandSwapSingleSlide(imagePath, options = {}) {
     const handleLabel = page.handle ? (page.handle.startsWith('@') ? page.handle : `@${page.handle}`) : '';
     const rawBrandLabel = (
       options.brandText ||
+      page.middle_brand_name ||
       page.brand_display_name ||
       page.name ||
       (page.handle ? page.handle.replace(/^@+/, '').replace(/_/g, ' ') : 'CULT INFORMATION')
@@ -4123,6 +4290,7 @@ async function brandSwapVideoSlide(videoPath, options = {}) {
     const themeAccent = resolveThemeAccent(page, options.accentHex || null);
     const rawBrandLabel = (
       brandText ||
+      page.middle_brand_name ||
       page.brand_display_name ||
       page.name ||
       (page.handle ? page.handle.replace(/^@+/, '').replace(/_/g, ' ') : 'CULT INFORMATION')
@@ -4471,6 +4639,7 @@ async function brandSwapCarouselSlides(mediaPaths = [], options = {}) {
       };
       return {
         zone: bestList[0].zone,
+        confirmCount: bestList.length,
         nx0: med(bestList.map(c => c.nx0)),
         ny0: med(bestList.map(c => c.ny0)),
         nx1: med(bestList.map(c => c.nx1)),
