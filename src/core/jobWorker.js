@@ -298,8 +298,9 @@ class JobWorkerPool {
       const isRawRepostPage = Boolean(
         page.template_preset === 'raw_repost' ||
         page.brand_theme === 'raw_repost' ||
+        page.slug === 'squad_roblox' ||
         page.slug === 'squid_roblox' ||
-        (page.handle && /squid\.?roblox/i.test(page.handle))
+        (page.handle && /(?:squad|squid)\.?roblox/i.test(page.handle))
       );
 
       const isVideoEssay = !isInfluencerPage && !isRawRepostPage && page && (

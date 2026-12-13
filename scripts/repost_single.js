@@ -152,12 +152,12 @@ async function main() {
     },
     {
       id: 8,
-      slug: 'squid_roblox',
-      name: 'Squid Roblox TV',
-      handle: '@squid.roblox.tv',
-      ig_user_id: process.env.SQUID_ROBLOX_IG_USER_ID || 'PENDING_IG_USER_ID',
-      access_token: process.env.SQUID_ROBLOX_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
-      default_hashtags: '#squidrobloxtv #roblox #robloxfyp #robloxmemes #robloxgaming',
+      slug: 'squad_roblox',
+      name: 'Squad Roblox TV',
+      handle: '@squad.roblox.tv',
+      ig_user_id: process.env.SQUAD_ROBLOX_IG_USER_ID || process.env.SQUID_ROBLOX_IG_USER_ID || '17841423038551248',
+      access_token: process.env.SQUAD_ROBLOX_META_ACCESS_TOKEN || process.env.SQUID_ROBLOX_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
+      default_hashtags: '#squadrobloxtv #roblox #robloxfyp #robloxmemes #robloxgaming',
       template_preset: 'raw_repost'
     }
   ];
@@ -219,7 +219,7 @@ async function main() {
     5: 'cherry',
     6: 'news',
     7: 'flagship',
-    8: 'squid_roblox'
+    8: 'squad_roblox'
   };
   const resolvedPage =
     pages.find(p => Number(p.id) === Number(pageId)) ||

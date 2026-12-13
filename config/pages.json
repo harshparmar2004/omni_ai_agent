@@ -51,10 +51,11 @@
   },
   {
     "id": "8",
-    "slug": "squid_roblox",
-    "name": "Squid Roblox TV",
-    "handle": "@squid.roblox.tv",
-    "icon": "🦑",
+    "slug": "squad_roblox",
+    "name": "Squad Roblox TV",
+    "handle": "@squad.roblox.tv",
+    "ig_user_id": "17841423038551248",
+    "icon": "🎮",
     "template_preset": "raw_repost",
     "brand_theme": "raw_repost",
     "niche": "roblox"

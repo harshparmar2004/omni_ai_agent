@@ -194,7 +194,7 @@ async function getPagesList() {
     { id: '4', slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', icon: '🧠' },
     { id: '5', slug: 'cherry', name: 'Cherry', handle: '@cherry_official', icon: '🍒', page_type: 'ai_influencer', is_ai_influencer: 1 },
     { id: '6', slug: 'news', name: 'Dainik News 24', handle: '@dainik_news24', icon: '📰', template_preset: 'news_broadcast' },
-    { id: '8', slug: 'squid_roblox', name: 'Squid Roblox TV', handle: '@squid.roblox.tv', icon: '🦑', template_preset: 'raw_repost', niche: 'roblox' }
+    { id: '8', slug: 'squad_roblox', name: 'Squad Roblox TV', handle: '@squad.roblox.tv', icon: '🎮', template_preset: 'raw_repost', niche: 'roblox' }
   ];
   const flagHandle = (process.env.FLAGSHIP_HANDLE || '').trim();
   const flagName = (process.env.FLAGSHIP_NAME || '').trim();
@@ -217,8 +217,8 @@ function resolveAutoTargetPage(text = '', requestedId = null) {
     return String(requestedId);
   }
   const lower = (text || '').toLowerCase();
-  if (lower.includes('page:8') || lower.includes('p:8') || lower.includes('@squid.roblox.tv') || lower.includes('squid.roblox') || /roblox|squid_roblox|obby|brookhaven|bloxfruits/i.test(lower)) {
-    return '8'; // @squid.roblox.tv
+  if (lower.includes('page:8') || lower.includes('p:8') || lower.includes('@squad.roblox.tv') || lower.includes('squad.roblox') || lower.includes('squid.roblox') || /roblox|squad_roblox|squid_roblox|obby|brookhaven|bloxfruits/i.test(lower)) {
+    return '8'; // @squad.roblox.tv
   }
   if (lower.includes('page:6') || lower.includes('p:6') || lower.includes('@dainik_news24') || lower.includes('dainik') || /news|breaking|bulletin|samachar|headline/i.test(lower)) {
     return '6'; // @dainik_news24

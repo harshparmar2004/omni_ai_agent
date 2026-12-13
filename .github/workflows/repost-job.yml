@@ -89,7 +89,7 @@ jobs:
               '5': 'Cherry (@cherry_official)',
               '6': 'Dainik News 24 (@dainik_news24)',
               '7': (fName || 'Flagship Page') + (fHandle ? ' (' + (fHandle.startsWith('@') ? fHandle : '@' + fHandle) + ')' : ''),
-              '8': 'Squid Roblox TV (@squid.roblox.tv)'
+              '8': 'Squad Roblox TV (@squad.roblox.tv)'
             };
             const pageId = '${{ github.event.inputs.page_id }}';
             const inputUrl = '${{ github.event.inputs.url }}';
@@ -214,8 +214,10 @@ jobs:
           FLAGSHIP_IG_USER_ID: ${{ secrets.FLAGSHIP_IG_USER_ID }}
           FLAGSHIP_HANDLE: ${{ secrets.FLAGSHIP_HANDLE || vars.FLAGSHIP_HANDLE }}
           FLAGSHIP_NAME: ${{ secrets.FLAGSHIP_NAME || vars.FLAGSHIP_NAME }}
-          SQUID_ROBLOX_META_ACCESS_TOKEN: ${{ secrets.SQUID_ROBLOX_META_ACCESS_TOKEN }}
-          SQUID_ROBLOX_IG_USER_ID: ${{ secrets.SQUID_ROBLOX_IG_USER_ID }}
+          SQUAD_ROBLOX_META_ACCESS_TOKEN: ${{ secrets.SQUAD_ROBLOX_META_ACCESS_TOKEN || secrets.SQUID_ROBLOX_META_ACCESS_TOKEN }}
+          SQUAD_ROBLOX_IG_USER_ID: ${{ secrets.SQUAD_ROBLOX_IG_USER_ID || secrets.SQUID_ROBLOX_IG_USER_ID || '17841423038551248' }}
+          SQUID_ROBLOX_META_ACCESS_TOKEN: ${{ secrets.SQUAD_ROBLOX_META_ACCESS_TOKEN || secrets.SQUID_ROBLOX_META_ACCESS_TOKEN }}
+          SQUID_ROBLOX_IG_USER_ID: ${{ secrets.SQUAD_ROBLOX_IG_USER_ID || secrets.SQUID_ROBLOX_IG_USER_ID || '17841423038551248' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '8887232624:AAGI8q912YhGLF10wfPc1EtOTR1DFzkVEkI' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

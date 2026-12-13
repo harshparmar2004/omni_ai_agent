@@ -71,6 +71,7 @@ function cleanRawCaption(rawCaption, competitorHandles = []) {
       lower === '@cult_information' ||
       lower === '@cherry_official' ||
       lower === '@dainik_news24' ||
+      lower === '@squad.roblox.tv' ||
       lower === '@squid.roblox.tv'
     ) return match;
     return '';
@@ -176,17 +177,17 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
                  page.template_preset === 'news_broadcast' || page.brand_theme === 'news_broadcast' ||
                  page.template_preset === 'news';
 
-  const isRoblox = (page.slug && /roblox|squid_roblox/i.test(page.slug)) ||
-                   (page.handle && /roblox|squid\.roblox/i.test(page.handle)) ||
+  const isRoblox = (page.slug && /roblox|squad_roblox|squid_roblox/i.test(page.slug)) ||
+                   (page.handle && /roblox|(?:squad|squid)\.roblox/i.test(page.handle)) ||
                    (page.name && /roblox/i.test(page.name)) ||
                    page.niche === 'roblox' ||
                    page.id === 8 || String(page.id) === '8';
 
-  const defaultHandle = isRoblox ? 'squid.roblox.tv' : (isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007'))));
+  const defaultHandle = isRoblox ? 'squad.roblox.tv' : (isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007'))));
   const handle = page.handle || `@${page.slug || defaultHandle}`;
-  const pageName = page.name || (isRoblox ? 'Squid Roblox TV' : (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6')))));
+  const pageName = page.name || (isRoblox ? 'Squad Roblox TV' : (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6')))));
   const followCta = isRoblox
-    ? `🦑 Follow ${handle} for daily crazy Roblox clips, Squid Game moments & epic gameplay!`
+    ? `🎮 Follow ${handle} for daily crazy Roblox clips, squad moments & epic gameplay!`
     : (isNews
       ? `📰 Follow ${handle} for 24x7 verified breaking news, official speeches & ground reports!`
       : (isClubbing

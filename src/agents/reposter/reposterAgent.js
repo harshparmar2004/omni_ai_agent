@@ -34,7 +34,7 @@ async function submitLink({
     5: 'cherry',
     6: 'news',
     7: 'flagship',
-    8: 'squid_roblox'
+    8: 'squad_roblox'
   };
   let targetPage = null;
   if (pageId) {

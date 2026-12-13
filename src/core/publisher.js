@@ -519,8 +519,9 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
   const isRawRepostPage = Boolean(
     page.template_preset === 'raw_repost' ||
     page.brand_theme === 'raw_repost' ||
+    page.slug === 'squad_roblox' ||
     page.slug === 'squid_roblox' ||
-    (page.handle && /squid\.?roblox/i.test(page.handle))
+    (page.handle && /(?:squad|squid)\.?roblox/i.test(page.handle))
   );
   const isCherryPage = page.slug === 'cherry' || page.id === 5 || String(page.id) === '5' || (page.handle && page.handle.includes('cherry')) || page.is_ai_influencer || page.influencer_profile_id === 'cherry';
   const isClubbingPage = page.slug === 'clubbing' || page.id === 3 || String(page.id) === '3' || (page.handle && page.handle.includes('club'));
