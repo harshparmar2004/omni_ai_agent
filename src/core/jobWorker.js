@@ -293,7 +293,16 @@ class JobWorkerPool {
         (page.handle && /cherry|influencer|avatar|model|persona/i.test(page.handle))
       );
 
-      const isVideoEssay = !isInfluencerPage && page && (
+      // Raw clean repost pages (e.g. @squid.roblox.tv) repost clean full-screen video/media
+      // with zero framed borders, zero watermarks, and zero theme overlays — only proper caption & hashtags!
+      const isRawRepostPage = Boolean(
+        page.template_preset === 'raw_repost' ||
+        page.brand_theme === 'raw_repost' ||
+        page.slug === 'squid_roblox' ||
+        (page.handle && /squid\.?roblox/i.test(page.handle))
+      );
+
+      const isVideoEssay = !isInfluencerPage && !isRawRepostPage && page && (
         page.slug === 'cult_information' ||
         page.slug === 'flagship' ||
         page.id === 7 || String(page.id) === '7' ||
@@ -434,10 +443,8 @@ class JobWorkerPool {
 
         // Pre-Frame Video Brand Swap:
         // ONLY run when brandingMode !== 'frame' (unframed watermark mode)!
-        // When brandingMode === 'frame', prepareVideoForFeedCard ALREADY auto-crops competitor letterbox headers/text
-        // and wraps the clean, uncorrupted moving video inside our 9:16 editorial card — running a static frame-patch
-        // brandSwapVideoSlide before framing causes frozen interviewer/scene strips & neon bands over moving video!
-        if (!isInfluencerPage && brandingMode !== 'frame' && mediaPaths[0]) {
+        // Skip completely on raw repost pages (e.g. @squid.roblox.tv) & influencer channels!
+        if (!isInfluencerPage && !isRawRepostPage && brandingMode !== 'frame' && mediaPaths[0]) {
           try {
             const { brandSwapVideoSlide } = require('./carouselBrandSwapper');
             const vidSwap = await brandSwapVideoSlide(mediaPaths[0], {
@@ -456,8 +463,8 @@ class JobWorkerPool {
           }
         }
 
-        // For influencer channels, keep Feed Reel 100% full-screen photorealistic clean video (no news card frame or watermarks)
-        if (!isInfluencerPage && brandingMode === 'frame') {
+        // For influencer & raw-repost channels (e.g. @squid.roblox.tv), keep Feed Reel 100% full-screen clean video (no theme card or watermark)
+        if (!isInfluencerPage && !isRawRepostPage && brandingMode === 'frame') {
           try {
             const { prepareVideoForFeedCard } = require('../utils/ffmpegHelper');
             console.log(`[Job Worker] 🎨 Applying ${themeLabel} Framed Template to Feed Reel for ${page.handle}...`);
@@ -482,7 +489,7 @@ class JobWorkerPool {
           } catch (frameErr) {
             console.warn(`[Job Worker] Feed frame notice: ${frameErr.message}`);
           }
-        } else if (!isInfluencerPage && brandingMode === 'watermark') {
+        } else if (!isInfluencerPage && !isRawRepostPage && brandingMode === 'watermark') {
           try {
             const { applyBrandedFeedOverlay } = require('../utils/ffmpegHelper');
             console.log(`[Job Worker] 🎨 Applying custom ${themeLabel} watermark to Reel for ${page.handle}...`);
@@ -540,7 +547,7 @@ class JobWorkerPool {
         });
       } else if (mediaType === 'carousel') {
         let carouselPaths = [...mediaPaths];
-        if (!isInfluencerPage) {
+        if (!isInfluencerPage && !isRawRepostPage) {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
             updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });
@@ -611,7 +618,7 @@ class JobWorkerPool {
         }
       } else {
         let singleImgPath = mediaPaths[0];
-        if (!isInfluencerPage && singleImgPath) {
+        if (!isInfluencerPage && !isRawRepostPage && singleImgPath) {
           try {
             const { brandSwapCarouselSlides } = require('./carouselBrandSwapper');
             updateJobProgress(jobId, 'ready', 'rendering', { edit_theme: `${pageTheme}_brand_swap` });

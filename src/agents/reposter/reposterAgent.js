@@ -33,7 +33,8 @@ async function submitLink({
     4: 'cult_information',
     5: 'cherry',
     6: 'news',
-    7: 'flagship'
+    7: 'flagship',
+    8: 'squid_roblox'
   };
   let targetPage = null;
   if (pageId) {

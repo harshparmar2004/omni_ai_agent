@@ -149,6 +149,16 @@ async function main() {
       access_token: process.env.NEWS_META_ACCESS_TOKEN || process.env.DAINIK_NEWS_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
       default_hashtags: '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs',
       template_preset: 'news_broadcast'
+    },
+    {
+      id: 8,
+      slug: 'squid_roblox',
+      name: 'Squid Roblox TV',
+      handle: '@squid.roblox.tv',
+      ig_user_id: process.env.SQUID_ROBLOX_IG_USER_ID || 'PENDING_IG_USER_ID',
+      access_token: process.env.SQUID_ROBLOX_META_ACCESS_TOKEN || 'PENDING_ACCESS_TOKEN',
+      default_hashtags: '#squidrobloxtv #roblox #robloxfyp #robloxmemes #robloxgaming',
+      template_preset: 'raw_repost'
     }
   ];
 
@@ -179,18 +189,18 @@ async function main() {
         INSERT INTO pages (
           id, slug, name, handle, ig_user_id, access_token, caption_template,
           default_hashtags, attribution_enabled, watermark_enabled, post_mode,
-          posts_per_cycle, daily_quota, min_spacing_minutes, is_active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          posts_per_cycle, daily_quota, min_spacing_minutes, is_active, template_preset, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         cp.id, cp.slug, cp.name, cp.handle, cp.ig_user_id, cp.access_token,
         '{caption}\n\n{hashtags}', cp.default_hashtags, 0, 0, 'auto', 1, 5, 120, 1,
-        new Date().toISOString(), new Date().toISOString()
+        cp.template_preset || null, new Date().toISOString(), new Date().toISOString()
       );
     } else {
       const updateToken = (cp.access_token && (existing.access_token === 'PENDING_ACCESS_TOKEN' || !existing.access_token || cp.access_token.length > 50)) ? cp.access_token : existing.access_token;
       const updateUserId = (cp.ig_user_id && (existing.ig_user_id === 'PENDING_IG_USER_ID' || !existing.ig_user_id)) ? cp.ig_user_id : existing.ig_user_id;
-      db.prepare('UPDATE pages SET access_token = ?, ig_user_id = ?, handle = ?, name = ? WHERE id = ?').run(
-        updateToken, updateUserId, cp.handle, cp.name, existing.id
+      db.prepare('UPDATE pages SET access_token = ?, ig_user_id = ?, handle = ?, name = ?, template_preset = COALESCE(?, template_preset) WHERE id = ?').run(
+        updateToken, updateUserId, cp.handle, cp.name, cp.template_preset || null, existing.id
       );
     }
   }
@@ -208,7 +218,8 @@ async function main() {
     4: 'cult_information',
     5: 'cherry',
     6: 'news',
-    7: 'flagship'
+    7: 'flagship',
+    8: 'squid_roblox'
   };
   const resolvedPage =
     pages.find(p => Number(p.id) === Number(pageId)) ||

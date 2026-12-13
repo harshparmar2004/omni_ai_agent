@@ -808,6 +808,102 @@ Respond ONLY with valid JSON in this exact structure:
     };
   }
 
+  // ── Dedicated Roblox / Squid Roblox TV Copywriter (@squid.roblox.tv) ──
+  const isRobloxPage = Boolean(
+    page.slug === 'squid_roblox' ||
+    page.niche === 'roblox' ||
+    page.id === 8 || String(page.id) === '8' ||
+    (page.handle && /roblox|squid\.roblox/i.test(page.handle)) ||
+    (page.name && /roblox/i.test(page.name))
+  );
+
+  if (isRobloxPage) {
+    console.log(`[LLM Service] 🦑 Roblox Account detected (${pageName}): Generating viral Roblox clip caption & hashtags.`);
+    const robloxHandle = page.handle || '@squid.roblox.tv';
+    const brandTag = `#${String(robloxHandle).replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+
+    const robloxPrompt = `You are a viral Roblox Instagram Reels creator managing "${pageName}" (${robloxHandle}).
+Write a short, fun, scroll-stopping Roblox Instagram Reel caption for this clip.
+
+Rules:
+1. Start with a punchy 1-line hook with 1-2 gaming emojis (e.g. "🦑 NO WAY THIS ACTUALLY HAPPENED IN ROBLOX 😂🔥", "💀 Wait for the ending... Roblox players are built different 😭🎮").
+2. Keep it short and energetic (1-3 short punchy sentences max, 20-55 words total).
+3. Include a quick fun engagement question (e.g. "Would you survive this round? 👇" or "Tag your Roblox duo! 🎮").
+4. NEVER mention any other creator handle, credit, or watermark.
+5. Do NOT include hashtags or "Follow @..." lines (they are appended automatically).
+
+Clip Context:
+"""
+${cleanedSource || 'Crazy funny Roblox gameplay / Squid Game challenge moment.'}
+"""`;
+
+    let robloxBody = '';
+    let usedProvider = 'deterministic';
+    let usedModel = 'none';
+    const preferredProvider = getSetting('default_provider', 'gemini');
+    const geminiKey = getSetting('gemini_api_key', '') || process.env.GEMINI_API_KEY || '';
+    const groqKey = getSetting('groq_api_key', '') || process.env.GROQ_API_KEY || '';
+
+    const providers = [];
+    if (preferredProvider === 'deterministic' || preferredProvider === 'offline') {
+      // skip network
+    } else if (preferredProvider === 'groq') {
+      if (groqKey) providers.push({ name: 'groq', fn: () => callGroq(robloxPrompt, groqKey), model: 'llama-3.3-70b-versatile' });
+      if (geminiKey) providers.push({ name: 'gemini', fn: () => callGemini(robloxPrompt, geminiKey), model: 'gemini-1.5-flash' });
+    } else {
+      if (geminiKey) providers.push({ name: 'gemini', fn: () => callGemini(robloxPrompt, geminiKey), model: 'gemini-1.5-flash' });
+      if (groqKey) providers.push({ name: 'groq', fn: () => callGroq(robloxPrompt, groqKey), model: 'llama-3.3-70b-versatile' });
+    }
+
+    for (const p of providers) {
+      try {
+        const out = await p.fn();
+        if (out && out.length > 15) {
+          robloxBody = sanitizeLlmOutput(out);
+          usedProvider = p.name;
+          usedModel = p.model;
+          break;
+        }
+      } catch (e) {}
+    }
+
+    if (!robloxBody) {
+      robloxBody = cleanedSource
+        ? `🦑 ${cleanedSource}\n\n🎮 Would you survive this round? Drop your reaction below 👇`
+        : `🦑 Wait till the end — Roblox lobbies are undefeated 😂🔥\n\n🎮 Tag your Roblox duo who would fail this round! 👇`;
+    }
+
+    const followVariants = [
+      `🦑 Follow ${robloxHandle} for daily crazy Roblox clips, Squid Game moments & funny edits!`,
+      `🎮 Follow ${robloxHandle} for daily viral Roblox gameplay & funny moments!`,
+      `🔥 Follow ${robloxHandle} for non-stop Roblox challenges, clips & edits!`
+    ];
+    const rSeed = Array.from(String(robloxBody || rawCaption || 'roblox')).reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) | 0, 0);
+    const followLine = followVariants[Math.abs(rSeed) % followVariants.length];
+
+    const originalTags = extractHashtags(rawCaption);
+    const defaultTags = extractHashtags(page.default_hashtags || `${brandTag} #roblox #robloxfyp #robloxmemes #robloxgaming`);
+    const tagSet = new Set();
+    const mergedTags = [];
+    for (const tag of [brandTag, '#roblox', ...originalTags, ...defaultTags]) {
+      if (!tag) continue;
+      const lower = tag.toLowerCase();
+      if (!tagSet.has(lower) && tagSet.size < 5) {
+        tagSet.add(lower);
+        mergedTags.push(tag);
+      }
+    }
+
+    const finalRobloxCaption = [robloxBody.trim(), followLine, mergedTags.join(' ')].filter(Boolean).join('\n\n').trim();
+    return {
+      caption: finalRobloxCaption,
+      hookHeadline: '',
+      provider: usedProvider,
+      model: usedModel,
+      breakdown: robloxBody
+    };
+  }
+
   const prompt = `You are an elite, viral Instagram Reels copywriter managing "${pageName}" (${handle}).
 Rewrite the following gaming clip description into an ultra-viral, scroll-stopping Instagram Reel caption for GTA 6 fans.
 

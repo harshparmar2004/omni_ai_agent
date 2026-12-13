@@ -193,7 +193,8 @@ async function getPagesList() {
     { id: '3', slug: 'clubbing', name: 'Clubbing Cult', handle: '@clubbingcult', icon: '🍸' },
     { id: '4', slug: 'cult_information', name: 'Cult Information', handle: '@cult_information', icon: '🧠' },
     { id: '5', slug: 'cherry', name: 'Cherry', handle: '@cherry_official', icon: '🍒', page_type: 'ai_influencer', is_ai_influencer: 1 },
-    { id: '6', slug: 'news', name: 'Dainik News 24', handle: '@dainik_news24', icon: '📰', template_preset: 'news_broadcast' }
+    { id: '6', slug: 'news', name: 'Dainik News 24', handle: '@dainik_news24', icon: '📰', template_preset: 'news_broadcast' },
+    { id: '8', slug: 'squid_roblox', name: 'Squid Roblox TV', handle: '@squid.roblox.tv', icon: '🦑', template_preset: 'raw_repost', niche: 'roblox' }
   ];
   const flagHandle = (process.env.FLAGSHIP_HANDLE || '').trim();
   const flagName = (process.env.FLAGSHIP_NAME || '').trim();
@@ -212,10 +213,13 @@ async function getPagesList() {
 }
 
 function resolveAutoTargetPage(text = '', requestedId = null) {
-  if (requestedId && ['1', '2', '3', '4', '5', '6', '7'].includes(String(requestedId))) {
+  if (requestedId && ['1', '2', '3', '4', '5', '6', '7', '8'].includes(String(requestedId))) {
     return String(requestedId);
   }
   const lower = (text || '').toLowerCase();
+  if (lower.includes('page:8') || lower.includes('p:8') || lower.includes('@squid.roblox.tv') || lower.includes('squid.roblox') || /roblox|squid_roblox|obby|brookhaven|bloxfruits/i.test(lower)) {
+    return '8'; // @squid.roblox.tv
+  }
   if (lower.includes('page:6') || lower.includes('p:6') || lower.includes('@dainik_news24') || lower.includes('dainik') || /news|breaking|bulletin|samachar|headline/i.test(lower)) {
     return '6'; // @dainik_news24
   }
@@ -885,8 +889,8 @@ async function handler(req, res) {
 
   console.log(`[Webhook] Inbound Instagram URL: ${rawUrl} (Shortcode: ${shortcode})`);
 
-  // Check for explicit page override in user message (e.g. 'page:2' or 'p:1')
-  const explicitPageMatch = text.match(/(?:page|p):([1-6])/i);
+  // Check for explicit page override in user message (e.g. 'page:2' or 'p:8')
+  const explicitPageMatch = text.match(/(?:page|p):([1-8])/i);
   if (explicitPageMatch) {
     const targetPageId = String(explicitPageMatch[1]);
     console.log(`[Webhook] Explicit Page Directive in text: #${shortcode} -> Page #${targetPageId}`);

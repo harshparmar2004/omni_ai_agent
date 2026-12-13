@@ -516,6 +516,12 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
   const isVideo = Boolean(videoPath);
   let publicMediaUrl = '';
 
+  const isRawRepostPage = Boolean(
+    page.template_preset === 'raw_repost' ||
+    page.brand_theme === 'raw_repost' ||
+    page.slug === 'squid_roblox' ||
+    (page.handle && /squid\.?roblox/i.test(page.handle))
+  );
   const isCherryPage = page.slug === 'cherry' || page.id === 5 || String(page.id) === '5' || (page.handle && page.handle.includes('cherry')) || page.is_ai_influencer || page.influencer_profile_id === 'cherry';
   const isClubbingPage = page.slug === 'clubbing' || page.id === 3 || String(page.id) === '3' || (page.handle && page.handle.includes('club'));
   const isMoviePage = page.slug === 'movies' || page.id === 2 || String(page.id) === '2' || (page.handle && page.handle.includes('movie'));
@@ -523,13 +529,23 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
   const pageTheme = isCherryPage ? 'cherry' : (isClubbingPage ? 'clubbing' : (isMoviePage ? 'movies' : (isVideoEssayPage ? 'video_essay' : 'gta6')));
 
   if (isVideo) {
-    const { prepareVideoForStory } = require('../utils/ffmpegHelper');
-    const safeVideoPath = await prepareVideoForStory(videoPath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
-    publicMediaUrl = await getPublicUrlForMedia(safeVideoPath);
+    if (isRawRepostPage) {
+      publicMediaUrl = await getPublicUrlForMedia(videoPath);
+    } else {
+      const { prepareVideoForStory } = require('../utils/ffmpegHelper');
+      const safeVideoPath = await prepareVideoForStory(videoPath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
+      publicMediaUrl = await getPublicUrlForMedia(safeVideoPath);
+    }
   } else {
-    const { prepareImageForStory } = require('../utils/ffmpegHelper');
-    const safeImagePath = await prepareImageForStory(imagePath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
-    publicMediaUrl = await getPublicUrlForMedia(safeImagePath);
+    if (isRawRepostPage) {
+      const { ensureMetaCompliantImage } = require('../utils/ffmpegHelper');
+      const safeImg = await ensureMetaCompliantImage(imagePath);
+      publicMediaUrl = await getPublicUrlForMedia(safeImg || imagePath);
+    } else {
+      const { prepareImageForStory } = require('../utils/ffmpegHelper');
+      const safeImagePath = await prepareImageForStory(imagePath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
+      publicMediaUrl = await getPublicUrlForMedia(safeImagePath);
+    }
   }
 
   console.log(`[Publisher] 🌟 Publishing Instagram Story for ${page.handle} via ${baseUrl}...`);

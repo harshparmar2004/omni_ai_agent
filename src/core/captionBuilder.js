@@ -70,7 +70,8 @@ function cleanRawCaption(rawCaption, competitorHandles = []) {
       lower === '@clubbingcult' ||
       lower === '@cult_information' ||
       lower === '@cherry_official' ||
-      lower === '@dainik_news24'
+      lower === '@dainik_news24' ||
+      lower === '@squid.roblox.tv'
     ) return match;
     return '';
   });
@@ -175,49 +176,62 @@ function buildCaption({ rawCaption = '', sourceUsername = '', page = {} }) {
                  page.template_preset === 'news_broadcast' || page.brand_theme === 'news_broadcast' ||
                  page.template_preset === 'news';
 
-  const defaultHandle = isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007')));
+  const isRoblox = (page.slug && /roblox|squid_roblox/i.test(page.slug)) ||
+                   (page.handle && /roblox|squid\.roblox/i.test(page.handle)) ||
+                   (page.name && /roblox/i.test(page.name)) ||
+                   page.niche === 'roblox' ||
+                   page.id === 8 || String(page.id) === '8';
+
+  const defaultHandle = isRoblox ? 'squid.roblox.tv' : (isNews ? 'dainik_news24' : (isClubbing ? 'clubbingcult' : (isMovie ? 'movie_series_365' : (isVideoEssay ? 'cult_information' : 'gta6_updates_007'))));
   const handle = page.handle || `@${page.slug || defaultHandle}`;
-  const pageName = page.name || (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6'))));
-  const followCta = isNews
-    ? `📰 Follow ${handle} for 24x7 verified breaking news, official speeches & ground reports!`
-    : (isClubbing
-      ? `🪩 Follow ${handle} for the wildest club sets, concert moments & festival drops!`
-      : (isMovie
-        ? `🍿 Follow ${handle} for daily movie & series recommendations!`
-        : (isVideoEssay
-          ? `💡 Follow ${handle} for daily mind-blowing tech, history, untold phenomena & deep knowledge.`
-          : `🔥 Follow ${handle} for daily ${pageName} leaks, map secrets & official news!`)));
+  const pageName = page.name || (isRoblox ? 'Squid Roblox TV' : (isNews ? 'Dainik News 24' : (isClubbing ? 'Clubbing Cult' : (isMovie ? 'Movie Recommendations' : (isVideoEssay ? 'Cult Information' : 'GTA 6')))));
+  const followCta = isRoblox
+    ? `🦑 Follow ${handle} for daily crazy Roblox clips, Squid Game moments & epic gameplay!`
+    : (isNews
+      ? `📰 Follow ${handle} for 24x7 verified breaking news, official speeches & ground reports!`
+      : (isClubbing
+        ? `🪩 Follow ${handle} for the wildest club sets, concert moments & festival drops!`
+        : (isMovie
+          ? `🍿 Follow ${handle} for daily movie & series recommendations!`
+          : (isVideoEssay
+            ? `💡 Follow ${handle} for daily mind-blowing tech, history, untold phenomena & deep knowledge.`
+            : `🔥 Follow ${handle} for daily ${pageName} leaks, map secrets & official news!`))));
 
   // Dynamic interactive prompt (omitted on Video-Essay / Cult pages to keep footer clean & anti-spam!)
   const promptIdx = Math.abs(simpleHash(bodyWithoutHashtags || 'default')) % ENGAGEMENT_PROMPTS.length;
   const engagementPrompt = isVideoEssay
     ? ''
-    : (isNews
-      ? "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇"
-      : (isClubbing
-        ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
-        : (isMovie
-          ? "💬 What's your thoughts on this? Drop your reaction below 👇"
-          : ENGAGEMENT_PROMPTS[promptIdx])));
+    : (isRoblox
+      ? "🎮 Would you survive this round? Drop your reaction below 👇"
+      : (isNews
+        ? "💬 What are your thoughts on this major announcement? Share your perspective in the comments below! 👇"
+        : (isClubbing
+          ? "🔥 Rate this track/set 1-10 in the comments below! 👇"
+          : (isMovie
+            ? "💬 What's your thoughts on this? Drop your reaction below 👇"
+            : ENGAGEMENT_PROMPTS[promptIdx]))));
   const saveShareCta = isVideoEssay
     ? ''
-    : (isNews
-      ? "📢 Share this update with your network to keep everyone informed! 🔔"
-      : (isClubbing
-        ? "💾 Save this reel & send to your party crew! 🔊"
-        : (isMovie
-          ? "💾 Save this reel so you don't lose it!"
-          : '💾 Save & share this reel with a friend who is waiting for GTA 6!')));
+    : (isRoblox
+      ? "💾 Save & send this to your Roblox duo! 🔥"
+      : (isNews
+        ? "📢 Share this update with your network to keep everyone informed! 🔔"
+        : (isClubbing
+          ? "💾 Save this reel & send to your party crew! 🔊"
+          : (isMovie
+            ? "💾 Save this reel so you don't lose it!"
+            : '💾 Save & share this reel with a friend who is waiting for GTA 6!'))));
 
   // Collect and deduplicate hashtags (Meta Reels Algorithm: 4-5 hyper-relevant tags)
   const originalTags = extractHashtags(rawCaption);
   const brandTag = `#${String(handle || page.slug || 'cultinformation').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+  const defaultRobloxTags = `${brandTag} #roblox #robloxfyp #robloxmemes #robloxgaming`;
   const defaultClubbingTags = '#clubbing #party #houseparty #concert #rave #techno #edm #nightlife #festivals #clubbingcult';
   const defaultMovieTags = '#movies #movierecommendations #filmtok #cinema #mustwatch #365movies';
   const defaultCultTags = `${brandTag} #tech #ai #knowledge #history`;
   const defaultNewsTags = '#breakingnews #latestnews #newsupdate #topstories #india #dainiknews #currentaffairs #speechnews';
   const defaultGtaTags = '#gta6 #gtavi #rockstargames #vicecity #gta6leaks';
-  const fallbackTags = isNews ? defaultNewsTags : (isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags)));
+  const fallbackTags = isRoblox ? defaultRobloxTags : (isNews ? defaultNewsTags : (isClubbing ? defaultClubbingTags : (isMovie ? defaultMovieTags : (isVideoEssay ? defaultCultTags : defaultGtaTags))));
   const defaultTags = extractHashtags(page.default_hashtags || fallbackTags);
 
   const tagSet = new Set();

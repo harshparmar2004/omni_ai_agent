@@ -48,5 +48,15 @@
     "template_preset": "news_broadcast",
     "brand_theme": "news_broadcast",
     "niche": "news"
+  },
+  {
+    "id": "8",
+    "slug": "squid_roblox",
+    "name": "Squid Roblox TV",
+    "handle": "@squid.roblox.tv",
+    "icon": "🦑",
+    "template_preset": "raw_repost",
+    "brand_theme": "raw_repost",
+    "niche": "roblox"
   }
 ]
