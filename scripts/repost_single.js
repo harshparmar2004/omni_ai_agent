@@ -182,6 +182,11 @@ async function main() {
     });
   }
 
+  // Ensure template_preset column exists on older cached cloud SQLite DBs
+  try {
+    db.exec('ALTER TABLE pages ADD COLUMN template_preset TEXT DEFAULT NULL');
+  } catch (_) {}
+
   for (const cp of canonicalPages) {
     const existing = db.prepare('SELECT id, access_token, ig_user_id FROM pages WHERE id = ? OR slug = ?').get(cp.id, cp.slug);
     if (!existing) {
