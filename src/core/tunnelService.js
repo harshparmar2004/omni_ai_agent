@@ -194,12 +194,13 @@ async function isUrlReachable(url) {
  * Guarantees that a valid public HTTPS tunnel is online and active before publishing
  */
 async function ensureTunnelOnline() {
-  // If we already have an active tunnel process running, reuse it without restarting
+  // Always verify active tunnel actually responds <500 so stale/502 trycloudflare tunnels get restarted immediately
   if (activeTunnelUrl && tunnelProcess && !tunnelProcess.killed) {
-    return activeTunnelUrl;
-  }
-
-  if (activeTunnelUrl && (await isUrlReachable(activeTunnelUrl))) {
+    if (await isUrlReachable(activeTunnelUrl)) {
+      return activeTunnelUrl;
+    }
+    console.warn(`[Tunnel Service] ⚠️ Active tunnel ${activeTunnelUrl} failed health check (502/unreachable). Restarting...`);
+  } else if (activeTunnelUrl && (await isUrlReachable(activeTunnelUrl))) {
     return activeTunnelUrl;
   }
 

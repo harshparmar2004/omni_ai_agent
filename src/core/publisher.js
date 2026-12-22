@@ -134,6 +134,53 @@ async function getPublishingLimit(page) {
   }
 }
 
+function resolveLocalMediaPath(filePath) {
+  if (!filePath) return '';
+  if (fs.existsSync(filePath)) return filePath;
+  const candidate = path.join(__dirname, '..', '..', 'public', String(filePath).replace(/^[/\\]+/, ''));
+  return fs.existsSync(candidate) ? candidate : '';
+}
+
+/**
+ * Streams a local video file directly to Meta's rupload CDN via upload_type=resumable
+ * (zero Cloudflare tunnel dependency, immune to trycloudflare 502 Bad Gateway errors).
+ */
+async function tryResumableVideoUpload({ baseUrl, igUserId, token, filePath, extraParams = {} }) {
+  const absPath = resolveLocalMediaPath(filePath);
+  if (!absPath) return null;
+  try {
+    const rRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
+      params: {
+        upload_type: 'resumable',
+        ...extraParams,
+        access_token: token
+      },
+      timeout: 25000
+    });
+    const uploadUri = rRes.data?.uri;
+    const containerId = rRes.data?.id;
+    if (!uploadUri || !containerId) return null;
+
+    const videoBuffer = fs.readFileSync(absPath);
+    await axios.post(uploadUri, videoBuffer, {
+      headers: {
+        Authorization: `OAuth ${token}`,
+        offset: '0',
+        file_size: String(videoBuffer.length),
+        'Content-Type': 'video/mp4'
+      },
+      timeout: 90000,
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity
+    });
+    console.log(`[Publisher] ✓ Direct resumable video upload completed (${Math.round(videoBuffer.length / 1024)} KB). Container: ${containerId}`);
+    return containerId;
+  } catch (resumableErr) {
+    console.warn(`[Publisher] Resumable upload unavailable (${resumableErr.response?.data?.error?.message || resumableErr.message}), falling back to public URL.`);
+    return null;
+  }
+}
+
 /**
  * Publish a Reel (video)
  */
@@ -148,55 +195,20 @@ async function publishReel({ page, videoPath, caption, coverPath = null, onProgr
 
   if (onProgress) onProgress('uploading', 0, 1);
 
-  let absVideoPath = videoPath;
-  if (!fs.existsSync(absVideoPath)) {
-    const candidate = path.join(__dirname, '..', '..', 'public', (videoPath || '').replace(/^[/\\]+/, ''));
-    if (fs.existsSync(candidate)) absVideoPath = candidate;
-  }
-
-  let containerId = null;
-
   // 1. Try Meta Resumable Direct Upload first (Zero tunnel dependency)
-  if (fs.existsSync(absVideoPath)) {
-    try {
-      console.log(`[Publisher] ⚡ Initializing direct Meta resumable upload for ${page.handle}...`);
-      const resumableParams = {
-        media_type: 'REELS',
-        upload_type: 'resumable',
-        caption: clampInstagramCaption(caption),
-        thumb_offset: 1500,
-        share_to_feed: true,
-        access_token: token
-      };
-      const rRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
-        params: resumableParams,
-        timeout: 25000
-      });
-
-      const uploadUri = rRes.data?.uri;
-      containerId = rRes.data?.id;
-
-      if (uploadUri && containerId) {
-        console.log(`[Publisher] 🚀 Streaming video bytes directly to Meta CDN...`);
-        const videoBuffer = fs.readFileSync(absVideoPath);
-        await axios.post(uploadUri, videoBuffer, {
-          headers: {
-            Authorization: `OAuth ${token}`,
-            offset: '0',
-            file_size: String(videoBuffer.length),
-            'Content-Type': 'application/octet-stream'
-          },
-          timeout: 60000,
-          maxBodyLength: Infinity,
-          maxContentLength: Infinity
-        });
-        console.log(`[Publisher] ✓ Direct video payload streamed to Meta CDN. Container: ${containerId}`);
-      }
-    } catch (resumableErr) {
-      console.warn(`[Publisher] Notice: Direct resumable upload unavailable (${resumableErr.response?.data?.error?.message || resumableErr.message}), falling back to public URL.`);
-      containerId = null;
+  console.log(`[Publisher] ⚡ Attempting direct Meta resumable upload for ${page.handle}...`);
+  let containerId = await tryResumableVideoUpload({
+    baseUrl,
+    igUserId,
+    token,
+    filePath: videoPath,
+    extraParams: {
+      media_type: 'REELS',
+      caption: clampInstagramCaption(caption),
+      thumb_offset: 1500,
+      share_to_feed: true
     }
-  }
+  });
 
   // 2. Fallback to Hosted Public Video URL
   if (!containerId) {
@@ -315,6 +327,28 @@ async function publishCarousel({ page, imagePaths, caption, onProgress = null })
         if (comp && comp.url) itemPath = comp.url;
       } catch (_) {}
     }
+    // For VIDEO carousel slides, try Meta Resumable Direct Upload FIRST (eliminates trycloudflare 502 Bad Gateway!)
+    if (isVideoItem) {
+      console.log(`[Publisher] ⚡ Attempting direct resumable upload for Carousel video slide ${i + 1}...`);
+      const directChildId = await tryResumableVideoUpload({
+        baseUrl,
+        igUserId,
+        token,
+        filePath: itemPath,
+        extraParams: {
+          media_type: 'VIDEO',
+          is_carousel_item: true
+        }
+      });
+      if (directChildId) {
+        childIds[i] = directChildId;
+        videoChildIds.push(directChildId);
+        completedCount++;
+        if (onProgress) onProgress('uploading_items', completedCount, maxItems);
+        return;
+      }
+    }
+
     let publicUrl = await getPublicUrlForMedia(itemPath);
     let childRes;
     try {
@@ -529,12 +563,21 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
   const isVideoEssayPage = page.slug === 'cult_information' || page.slug === 'ai_curation' || page.id === 4 || String(page.id) === '4' || (page.handle && (page.handle.includes('cult') || page.handle.includes('evolving')));
   const pageTheme = isCherryPage ? 'cherry' : (isClubbingPage ? 'clubbing' : (isMoviePage ? 'movies' : (isVideoEssayPage ? 'video_essay' : 'gta6')));
 
+  let storyResumableId = null;
   if (isVideo) {
-    if (isRawRepostPage) {
-      publicMediaUrl = await getPublicUrlForMedia(videoPath);
-    } else {
+    let safeVideoPath = videoPath;
+    if (!isRawRepostPage) {
       const { prepareVideoForStory } = require('../utils/ffmpegHelper');
-      const safeVideoPath = await prepareVideoForStory(videoPath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
+      safeVideoPath = await prepareVideoForStory(videoPath, { handle: page.handle, page, theme: pageTheme, hookHeadline });
+    }
+    storyResumableId = await tryResumableVideoUpload({
+      baseUrl,
+      igUserId,
+      token,
+      filePath: safeVideoPath,
+      extraParams: { media_type: 'STORIES' }
+    });
+    if (!storyResumableId) {
       publicMediaUrl = await getPublicUrlForMedia(safeVideoPath);
     }
   } else {
@@ -550,31 +593,35 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
   }
 
   console.log(`[Publisher] 🌟 Publishing Instagram Story for ${page.handle} via ${baseUrl}...`);
-  console.log(`[Publisher] 🌐 Public story media URL: ${publicMediaUrl}`);
+  if (publicMediaUrl) {
+    console.log(`[Publisher] 🌐 Public story media URL: ${publicMediaUrl}`);
+  }
 
   const cleanHandle = page.handle ? page.handle.replace(/^@/, '') : '';
 
-  const initParams = {
-    media_type: 'STORIES',
-    is_ai_generated: false,
-    access_token: token
-  };
-
-
-  if (isVideo) {
-    initParams.video_url = publicMediaUrl;
-  } else {
-    initParams.image_url = publicMediaUrl;
-  }
-
-  if (onProgress) onProgress('uploading_story', 0, 1);
-
-  // 1. Create Story Media Container
   let initRes;
-  try {
-    initRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
-      params: initParams,
-      timeout: 35000
+  if (storyResumableId) {
+    initRes = { data: { id: storyResumableId } };
+  } else {
+    const initParams = {
+      media_type: 'STORIES',
+      is_ai_generated: false,
+      access_token: token
+    };
+
+    if (isVideo) {
+      initParams.video_url = publicMediaUrl;
+    } else {
+      initParams.image_url = publicMediaUrl;
+    }
+
+    if (onProgress) onProgress('uploading_story', 0, 1);
+
+    // 1. Create Story Media Container
+    try {
+      initRes = await axios.post(`${baseUrl}/${igUserId}/media`, null, {
+        params: initParams,
+        timeout: 35000
     });
   } catch (err) {
     if (initParams.is_ai_generated !== undefined) {
@@ -588,8 +635,9 @@ async function publishStory({ page, videoPath = null, imagePath = null, hookHead
       } catch (retryErr) {
         throw formatMetaError(retryErr, 'Story container creation failed');
       }
-    } else {
-      throw formatMetaError(err, 'Story container creation failed');
+      } else {
+        throw formatMetaError(err, 'Story container creation failed');
+      }
     }
   }
 
